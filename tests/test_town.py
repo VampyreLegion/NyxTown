@@ -457,3 +457,54 @@ def test_surveyor_profile_toggle_and_apply(tmp_path, monkeypatch):
     # rev 26b: spawn order LAST even when she is already mid-pack
     assert appmod.surveyor_apply(["corvus", "nyx", "mira"], True) == ["corvus", "mira", "nyx"]
     assert appmod.surveyor_apply(["corvus", "nyx"], False) == ["corvus"]
+
+
+# ── rev 29: the mailbox & petition queue ─────────────────────────────────────
+def test_mail_lifecycle(monkeypatch, tmp_path):
+    import town_features as tf2
+    monkeypatch.setattr(tf2, "MAIL_FILE", tmp_path / "mail.json")
+    chronicle: list = []
+    monkeypatch.setattr(tf2, "_append_chronicle",
+                        lambda title, body, **kw: chronicle.append(title))
+    whispered: list = []
+    monkeypatch.setattr(tf2, "_rcon_enabled", lambda: True)
+    monkeypatch.setattr(tf2, "rcon_command",
+                        lambda cmd: (whispered.append(cmd) or (True, "")))
+
+    # a letter from a player to the Council routes to Corvus, the chair
+    item = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Council",
+                                        body="Please light the east river path.",
+                                        kind="petition"))
+    assert item["to"] == "Corvus" and item["kind"] == "petition"
+    assert not item["answered"]
+    assert len(tf2.mail_unread()) == 1
+
+    # the unread letter rides into the TOWN BRIEF
+    monkeypatch.setattr(tf2, "MC_LOG", tmp_path / "nolog.log")
+    brief = tf2.build_prompt_addendum()
+    assert "PETITIONS" in brief and "light the east river path" in brief
+
+    # Corvus answers — the box marks it, the chronicle rings, Maia is whispered
+    res = tf2.answer_mail(item["id"], "Corvus", "The lanterns go up at dusk.")
+    assert res["answered"] and res["whispered"]
+    assert res["reply"] == "The lanterns go up at dusk."
+    assert tf2.mail_unread() == []
+    assert any("Mail answered" in t for t in chronicle)
+    assert any("Maia" in c and "lanterns" in c for c in whispered)
+
+    # answering the same letter again still works (it is history, not gone)
+    res2 = tf2.answer_mail(item["id"], "Corvus", "Second thoughts.")
+    assert res2["answered"] and res2["reply"] == "Second thoughts."
+
+    # an unknown letter 404s at the route level; an empty body 400s
+    assert tf2.answer_mail("deadbeef", "Corvus", "hello") is None
+    try:
+        tf2.post_mail(tf2.MailCreate(body="   "))
+        assert False, "empty body should 400"
+    except Exception as exc:
+        assert "400" in str(exc) or "Empty" in str(exc)
+
+    # the box keeps the last 100 letters
+    for i in range(105):
+        tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body=f"note {i}"))
+    assert len(tf2._load_mail()) == 100

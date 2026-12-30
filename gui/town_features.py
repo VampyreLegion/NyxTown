@@ -62,6 +62,7 @@ DYNMAP_USE_RCON = os.getenv("DYNMAP_USE_RCON", "0") == "1"
 
 TREASURY_FILE = DATA_DIR / "treasury.json"
 BOUNTIES_FILE = DATA_DIR / "bounties.json"
+MAIL_FILE = DATA_DIR / "mail.json"
 RELATIONSHIPS_FILE = DATA_DIR / "relationships.json"
 CHRONICLE_FILE = DATA_DIR / "chronicle.json"
 LANDMARKS_FILE = DATA_DIR / "landmarks.json"
@@ -94,12 +95,17 @@ POSITIVE_WORDS = ("thanks", "thank", "great", "good", "nice", "agree", "help", "
 NEGATIVE_WORDS = ("no ", "stop", "disagree", "waste", "late", "short", "refuse", "annoy", "argue", "wrong", "missing", "hate", "mad")
 
 _gossip_fn: Callable[[int], list[dict[str, str]]] | None = None
+_deps: dict[str, Any] = {}  # rev 29: app-owned helpers (profiles_fn, ...)
 
 
-def configure(gossip_fn: Callable[[int], list[dict[str, str]]] | None = None) -> None:
-    """Optional hook from gui/app.py to share _gossip()."""
+def configure(gossip_fn: Callable[[int], list[dict[str, str]]] | None = None,
+              profiles_fn: Callable[[], list[dict[str, Any]]] | None = None) -> None:
+    """Optional hooks from gui/app.py: _gossip() sharing + the active roster
+    (rev 29 — the mailbox's recipient list)."""
     global _gossip_fn
     _gossip_fn = gossip_fn
+    if profiles_fn is not None:
+        _deps["profiles_fn"] = profiles_fn
 
 
 def _now_iso() -> str:
@@ -167,6 +173,7 @@ _WRITE_LOCK = asyncio.Lock()
 # entry. This lock works from any thread and never deadlocks against
 # _WRITE_LOCK (different lock, and no endpoint holds both while waiting).
 _CHRONICLE_LOCK = threading.Lock()
+_MAIL_LOCK = threading.Lock()  # rev 29: mail read-modify-write cycles
 
 
 def _serialised(fn):
@@ -246,6 +253,21 @@ class TreasuryTx(BaseModel):
     delta: int = Field(ge=-100000, le=100000)
     actor: str = "Town"
     note: str = ""
+
+
+class MailCreate(BaseModel):
+    """rev 29: a letter into the town's box — player or villager to anyone."""
+    sender: str = "VampyreLegion"
+    to: str = "Council"          # a villager name, or Council/the town/mayor
+    body: str
+    kind: str = "note"           # note | petition | question
+
+
+class MailAnswer(BaseModel):
+    """rev 29: a villager's reply to a letter."""
+    villager: str = "Corvus"
+    reply: str
+    whisper: bool = True         # also msg the author in game
 
 
 class BountyCreate(BaseModel):
@@ -334,6 +356,87 @@ def _shortages(data: dict[str, Any]) -> list[str]:
         if have < int(target):
             out.append(f"{item} low ({have}/{target})")
     return out
+
+
+# ── rev 29: the mailbox & petition queue ─────────────────────────────────────
+def _load_mail() -> list[dict[str, Any]]:
+    data = _read_json(MAIL_FILE, [])
+    return data if isinstance(data, list) else []
+
+
+def mail_unread() -> list[dict[str, Any]]:
+    """Letters nobody has answered yet — the TOWN BRIEF's PETITIONS line."""
+    return [m for m in _load_mail() if not m.get("answered")]
+
+
+def _villager_names() -> list[str]:
+    """rev 29: the active roster — app.py injects profiles_fn (the same
+    dependency pattern as town_gazette's gossip_fn)."""
+    fn = _deps.get("profiles_fn")
+    if not fn:
+        return []
+    try:
+        return [p["name"] for p in fn() if p.get("active")]
+    except Exception:
+        return []
+
+
+def _auto_recipient(to: str) -> str:
+    """rev 29: 'the Council' / empty / unknown -> Corvus, the council chair.
+    A known villager name passes through as itself."""
+    if not to or to.lower() in ("council", "the council", "town", "mayor"):
+        return "Corvus"
+    return to
+
+
+def post_mail(payload: "MailCreate") -> dict[str, Any]:
+    """A letter into the box — from a player (or anyone) to a villager or the
+    Council. Unread mail rides into the next TOWN BRIEF as PETITIONS."""
+    body = _clean_text(payload.body, 400)
+    if not body:
+        raise HTTPException(status_code=400, detail="Empty letter")
+    frm = _clean_text(payload.sender, 32) or "VampyreLegion"
+    to = _auto_recipient(_clean_text(payload.to, 32))
+    item = {"id": uuid.uuid4().hex[:8], "from": frm, "to": to,
+            "body": body, "kind": _clean_text(payload.kind, 16) or "note",
+            "answered": False, "reply": "", "replied_at": "",
+            "created_at": _now_iso()}
+    with _MAIL_LOCK:
+        items = _load_mail()
+        items.append(item)
+        _write_json(MAIL_FILE, items[-100:])  # the box keeps the last 100
+    return item
+
+
+def answer_mail(mail_id: str, villager: str, reply: str,
+                whisper: bool = True) -> dict[str, Any] | None:
+    """rev 29: a villager's reply lands in the box, the chronicle, and (by
+    default) an in-game msg to the letter's author — the loop closes."""
+    mid = _safe_id(mail_id)
+    who = _clean_text(villager, 32) or "Corvus"
+    text = _clean_text(reply, 300)
+    with _MAIL_LOCK:
+        items = _load_mail()
+        item = next((m for m in items if m["id"] == mid), None)
+        if item is None:
+            return None
+        item["answered"] = True
+        item["reply"] = text
+        item["replied_at"] = _now_iso()
+        _write_json(MAIL_FILE, items)
+    try:
+        _append_chronicle(f"Mail answered: {item['to'][:40]}",
+                          f"{who} replied to {item['from']}'s {item['kind']}: {text[:200]}",
+                          category="town", author=who)
+    except Exception:
+        pass
+    sent = False
+    if whisper and text and _rcon_enabled():
+        try:
+            sent, _ = rcon_command(f"msg {item['from']} {text}")
+        except Exception:
+            sent = False
+    return {**item, "whispered": sent}
 
 
 def _load_bounties() -> list[dict[str, Any]]:
@@ -846,6 +949,11 @@ def build_prompt_addendum() -> str:
     giants = giants_watch()  # rev 20 feature 3
     if giants:
         parts.append("GIANTS WATCH: " + "; ".join(giants))
+    unread = mail_unread()  # rev 29: the players' letters reach the town
+    if unread:
+        lines = [f"{m['kind']} from {m['from']} to {m['to']}: {m['body'][:120]}"
+                 for m in unread[-3:]]
+        parts.append("PETITIONS (answer in the mailbox): " + " | ".join(lines))
     season = season_today()  # rev 22 feature 7
     fest = festival_today()
     parts.append(f"SEASON: {season}" + (f" — today is {fest}" if fest else ""))
@@ -1195,6 +1303,30 @@ async def mayor_whisper(payload: MayorMessage) -> dict[str, Any]:
     cmd = f"msg {who} {msg}"
     sent, detail = await asyncio.to_thread(rcon_command, cmd)
     return {"sent": sent, "detail": detail, "recipient": who, "command": cmd}
+
+
+@router.get("/api/mail")
+async def get_mail() -> dict[str, Any]:
+    """rev 29: the mailbox — letters and petitions, answered last."""
+    items = _load_mail()
+    return {"mail": list(reversed(items[-50:])), "unread": len(mail_unread()),
+            "villagers": _villager_names()}
+
+
+@router.post("/api/mail")
+@_serialised
+async def post_mail_route(payload: MailCreate) -> dict[str, Any]:
+    return await asyncio.to_thread(post_mail, payload)
+
+
+@router.post("/api/mail/{mail_id}/answer")
+@_serialised
+async def answer_mail_route(mail_id: str, payload: MailAnswer) -> dict[str, Any]:
+    res = await asyncio.to_thread(answer_mail, mail_id, payload.villager,
+                                  payload.reply, payload.whisper)
+    if res is None:
+        raise HTTPException(status_code=404, detail="No such letter")
+    return res
 
 
 @router.post("/api/mayor/decree")

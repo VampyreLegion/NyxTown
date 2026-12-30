@@ -28,6 +28,7 @@
         <h3 style="margin:0;font-size:15px;">🏛 Town Operations — Treasury, Bounties, Culture &amp; Mayor's Desk</h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap;" id="featTabs">
           <button data-tab="mayor">Mayor</button>
+          <button data-tab="mail">Mailbox</button>
           <button data-tab="treasury">Treasury</button>
           <button data-tab="bounties">Bounties</button>
           <button data-tab="culture">Culture &amp; Votes</button>
@@ -52,7 +53,37 @@
     const render = async () => {
       const body = document.getElementById("featBody");
       try {
-        if (tab === "mayor") {
+        if (tab === "mail") {
+          // rev 29: the mailbox & petition queue — letters reach the town.
+          const m = await api("/api/mail");
+          const whoOpts = (m.villagers || []).map((v) => `<option value="${safeEsc(v)}">${safeEsc(v)}</option>`).join("");
+          body.innerHTML = `
+            <div class="g" style="margin-bottom:8px;"><b>MAILBOX</b> — letters and petitions for any villager or the Council. Unread mail rides into the next TOWN BRIEF; a villager's reply lands here, in the chronicle, and (by default) as an in-game whisper.</div>
+            <div class="row-2">
+              <div class="field"><label>From</label><input id="mlFrom" value="VampyreLegion" /></div>
+              <div class="field"><label>To</label><input id="mlTo" placeholder="Corvus / Council" /></div>
+            </div>
+            <div class="row-2">
+              <div class="field"><label>Kind</label><select id="mlKind"><option value="note">note</option><option value="petition">petition</option><option value="question">question</option></select></div>
+              <div class="field"><label>Letter</label><input id="mlBody" placeholder="Please light the lantern path to the east river…" /></div>
+            </div>
+            <div class="actions"><button class="primary" data-act="mailPost">Post Letter</button>
+              <span class="pill ${m.unread ? "ok" : ""}">${m.unread} unread</span></div>
+            <div class="feed-label" style="margin-top:10px;">Letters (newest first)</div>
+            ${(m.mail || []).map((x) => `
+              <div class="g" style="${x.answered ? "opacity:.7;" : "border:1px solid #334155;border-radius:8px;padding:6px;"}">
+                <span class="from">${safeEsc(x.from)}</span> → ${safeEsc(x.to)} <span style="opacity:.7">[${safeEsc(x.kind)}] ${safeEsc((x.created_at || "").slice(0, 10))}</span><br>
+                ${safeEsc(x.body)}
+                ${x.answered
+                  ? `<br><span style="opacity:.85">↩ ${safeEsc(x.reply || "(no text)")} — ${safeEsc(x.replied_at || "")}</span>`
+                  : `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                       <select class="mlAnswerer" aria-label="Answering villager" style="padding:2px 4px;font-size:11px;">${whoOpts}</select>
+                       <input class="mlReply" placeholder="reply…" style="flex:1;min-width:140px;font-size:11px;padding:2px 6px;" />
+                       <button data-act="mailAnswer" data-id="${safeEsc(x.id)}" style="padding:2px 8px;font-size:11px;">Answer</button>
+                     </div>`}
+              </div>`).join("") || '<div class="g">The box is empty — the town is waiting for a letter.</div>'}
+          `;
+        } else if (tab === "mayor") {
           const [sched, digs] = await Promise.all([api("/api/schedule"), api("/api/digests")]);
           body.innerHTML = `
             <div class="watch-meta">Schedule phase: <strong>${safeEsc(sched.current_phase.name)}</strong> — ${safeEsc(sched.current_phase.cue)}</div>
@@ -221,7 +252,29 @@
       if (!abtn) return;
       const act = abtn.dataset.act;
       try {
-        if (act === "announce") {
+        if (act === "mailPost") {
+          const r = await postJson("/api/mail", {
+            sender: document.getElementById("mlFrom").value,
+            to: document.getElementById("mlTo").value,
+            body: document.getElementById("mlBody").value,
+            kind: document.getElementById("mlKind").value,
+          });
+          toast(`Letter posted: ${r.from} → ${r.to}.`); render();
+        } else if (act === "mailAnswer") {
+          const row = abtn.closest(".g");
+          const ri = row ? row.querySelector(".mlReply") : null;
+          const wi = row ? row.querySelector(".mlAnswerer") : null;
+          const text = (ri && ri.value.trim()) || "";
+          if (!text) { toast("Write a reply first."); }
+          else {
+            const r = await postJson(`/api/mail/${encodeURIComponent(abtn.dataset.id)}/answer`, {
+              villager: (wi && wi.value.trim()) || "Corvus",
+              reply: text,
+            });
+            toast(r.whispered ? `Answered — whispered to ${r.from}.` : `Answered (chronicled; whisper ${r.whispered}).`);
+            render();
+          }
+        } else if (act === "announce") {
           const res = await postJson("/api/mayor/announce", { message: document.getElementById("fmMsg").value, add_to_chronicle: true });
           toast(res.sent ? "Announced in-game!" : `Prepared (${res.detail})`);
         } else if (act === "whisper") {

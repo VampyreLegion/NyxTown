@@ -61,6 +61,7 @@ def test_every_route_mounted():
         "/api/guilds", "/api/guilds/{gid}/join",
         "/api/blueprints", "/api/blueprints/active",
         "/api/blueprints/{bid}/status",
+        "/api/mail", "/api/mail/{mail_id}/answer",
         "/api/surveyor", "/api/surveyor/toggle",
     ]:
         assert must in paths, f"route missing: {must}"

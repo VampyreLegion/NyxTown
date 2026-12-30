@@ -1205,7 +1205,7 @@ def _gossip(limit: int = 12) -> list[dict[str, str]]:
 
 # ── Town operations add-on (rev 17) ── share _gossip with the feature router,
 # mount it, and serve the Town Operations panel script.
-town_features.configure(gossip_fn=_gossip)
+town_features.configure(gossip_fn=_gossip, profiles_fn=load_all_profiles)
 app.include_router(town_features.router)
 
 # rev 24: THE SPLIT — watchdog, gazette (incl. dreams + council) and saves are
