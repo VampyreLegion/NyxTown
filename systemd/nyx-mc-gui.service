@@ -10,6 +10,10 @@ WorkingDirectory=/home/legion/nyx-mc-gui
 Environment=MC_TOWN_GUI_PORT=8091
 Environment=OLLAMA_MAX_LOADED_MODELS=3
 Environment=MINDSERVER_HOST=0.0.0.0
+# rev 26: the Surveyor's GPT-class brain needs a key present (getKey throws
+# without it); Basalt ignores the value.
+Environment=OPENAI_API_KEY=***
+
 EnvironmentFile=-/home/legion/.nyx-studios/secrets/mc-town-rcon.env
 # Bots (node main.js) are children of this GUI but must SURVIVE GUI restarts:
 # KillMode=process signals only the python main, never the node cgroup.

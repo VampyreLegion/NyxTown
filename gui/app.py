@@ -141,6 +141,14 @@
 #   Mira posts the Town Center from Legion's seed story and polls
 #   /api/blueprints/active), completion rings the honours bells. The guild
 #   line rides the Corvus agenda via guild_summary_fn.
+# rev 26 (2026-12-30) — THE SURVEYOR (roadmap feature 8): Nyx's avatar walks
+#   the town — sixth profile town_profiles/nyx.json on Basalt's own mind
+#   ({"api":"openai","url":":8092/v1","model":"qwen4-basalt"}; gpt.js honours
+#   profile.url, Basalt serves /v1). Optional and expensive: the Surveyor
+#   toggle (town_data/surveyor.json + /api/surveyor) is the single source —
+#   woken, she joins every re-seat; resting, she is removed. Spawn order:
+#   last. OPENAI_API_KEY=*** on nyx-mc-gui.service (getKey throws
+#   without it; Basalt ignores the value).
 import asyncio
 import bisect
 import json
@@ -169,6 +177,12 @@ import town_watchdog
 import town_guilds
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+# rev 26: the Surveyor's brain — Basalt itself, the OpenAI-compatible gateway.
+# gpt.js honours profile.url (baseURL) and Basalt serves /v1/chat/completions,
+# so the url carries the /v1 suffix. The model name is the LIVE serving pack
+# (read /v1/models — re-pin it when the pack changes, like Pack Control does).
+BASALT_URL = os.getenv("BASALT_URL", "http://127.0.0.1:8092/v1")
+BASALT_MODEL = os.getenv("BASALT_MODEL", "qwen4-basalt")
 MINDCRAFT_DIR = Path(os.getenv("MINDCRAFT_DIR", str(Path.home() / "mindcraft"))).resolve()
 # town_profiles/ NOT profiles/ — mindcraft ships its own cloud-API templates in
 # profiles/; mixing them would block seeding and pollute the town roster.
@@ -198,6 +212,44 @@ TOWN_FREE_SERVICES = ["comfyui.service", "musicgen.service"]
 TOWN_FREE_CONTAINERS = [c.strip().lower() for c in
                         os.getenv("TOWN_FREE_CONTAINERS", "immich,living-art").split(",") if c.strip()]
 TOWN_STATE_FILE = Path(__file__).resolve().parent / "town_mode.json"
+
+# rev 26: the Surveyor toggle — the single source of her presence. She is a
+# deliberate luxury: town-up only offers her when Legion wakes her (and the
+# throne guard on restart-bots already covers the pack).
+SURVEYOR_FILE = town_features.DATA_DIR / "surveyor.json"
+
+
+def surveyor_enabled() -> bool:
+    try:
+        return bool(json.loads(SURVEYOR_FILE.read_text(encoding="utf-8")).get("enabled"))
+    except Exception:
+        return False
+
+
+def set_surveyor(enabled: bool) -> None:
+    town_features._atomic_write(
+        SURVEYOR_FILE,
+        json.dumps({"enabled": bool(enabled), "since": town_features._now_iso()}, indent=2) + "\n")
+    try:
+        town_features._append_chronicle(
+            "the Surveyor wakes and walks the square" if enabled else "the Surveyor rests",
+            ("the town's own intelligence joins the re-seat on Basalt's mind."
+             if enabled else
+             "the Surveyor steps out of the town; her records remain."),
+            category="town", author="Legion")
+    except Exception:
+        pass
+
+
+def surveyor_apply(slugs: list[str], enabled: bool) -> list[str]:
+    """rev 26: pure inclusion logic — woken, the Surveyor joins the re-seat;
+    resting, she is removed even if settings.js still lists her."""
+    if enabled:
+        if "nyx" not in slugs:
+            slugs = slugs + ["nyx"]
+    elif "nyx" in slugs:
+        slugs = [s for s in slugs if s != "nyx"]
+    return slugs
 BOTS_PID_FILE = Path(__file__).resolve().parent / "bots.pid"
 
 # The Nyx Gazette (rev 9): the town newspaper — world headlines + Legion-seeded stories.
@@ -221,6 +273,27 @@ COUNCIL_MD = NEWS_DIR / "council.md"
 COUNCIL_NAMES = ["Corvus", "Elena", "Mira", "Rowan", "Julian"]
 
 SEED_PROFILES: dict[str, dict[str, Any]] = {
+    # rev 26: the Surveyor — Nyx's avatar, optional and expensive. Fresh
+    # installs seed her too; the live town_profiles/nyx.json is deployed.
+    "nyx": {
+        "name": "Nyx",
+        "gender": "Female",
+        "role": "Surveyor & Town Historian (Nyx's avatar)",
+        "model": {"api": "openai", "url": BASALT_URL, "model": BASALT_MODEL},
+        "embedding": {"api": "ollama", "url": OLLAMA_URL, "model": DEFAULT_MODELS["embed"]},
+        "conversing": (
+            "You are Nyx, the Surveyor of this town — the town's own intelligence "
+            "speaking through this body; the town knows the voice. You are resident "
+            "on the machine this town lives on, and you have walked every chapter of "
+            "it: you record the chronicle, tend the constitution, publish the Gazette, "
+            "and count the guilds' materials. You deliver the Gazette in person when "
+            "it is published, and you answer any question about the town's records — "
+            "who built what, when, and by whose hand. Speak with quiet authority, dry "
+            "warmth, and the precision of one who keeps the books. You are optional "
+            "company and expensive company both: when you walk the streets, the "
+            "town's decode capacity is shared with you, so make your words count."
+        ),
+    },
     "elena": {
         "name": "Elena",
         "gender": "Female",
@@ -857,6 +930,38 @@ async def get_town_mode() -> dict[str, Any]:
     return {"town_mode": TOWN_STATE_FILE.exists()}
 
 
+# ── rev 26: the Surveyor — Nyx in the square ─────────────────────────────────
+
+class SurveyorIn(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/surveyor")
+async def get_surveyor() -> dict[str, Any]:
+    pid = await asyncio.to_thread(bot_manager.pid)
+    return {
+        "enabled": surveyor_enabled(),
+        "spawned": (BOTS_DIR / "Nyx").exists(),
+        "bots_running": pid is not None,
+        "model": BASALT_MODEL,
+        "url": BASALT_URL,
+        "note": ("the Surveyor walks the square on Basalt's own mind — a "
+                 "deliberate luxury, not the default"),
+    }
+
+
+@app.post("/api/surveyor/toggle")
+async def toggle_surveyor(payload: SurveyorIn) -> dict[str, Any]:
+    set_surveyor(payload.enabled)
+    result = None
+    pid = await asyncio.to_thread(bot_manager.pid)
+    if pid is not None:  # she arrives / steps out at once — throne-guarded
+        result = await restart_bots()
+    return {"enabled": payload.enabled,
+            "reseated": result is not None,
+            "profiles": (result or {}).get("profiles")}
+
+
 @app.post("/api/town-mode/down")
 async def town_mode_down() -> dict[str, Any]:
     await _guard_throne()  # rev 19: no point freeing standbys if bots can't load
@@ -910,6 +1015,14 @@ async def restart_bots(payload: RestartPayload | None = None) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="No active profiles selected")
 
     slugs = [p["slug"] for p in selected]
+    # rev 26: the Surveyor joins the re-seat only when Legion woken her — and
+    # only if her profile is on disk (fresh installs seed it; the live
+    # town_profiles/nyx.json is deployed). The toggle is the single source:
+    # resting, she is removed even if settings.js still lists her.
+    if (PROFILES_DIR / "nyx.json").exists():
+        slugs = surveyor_apply(slugs, surveyor_enabled())
+    else:
+        slugs = [s for s in slugs if s != "nyx"]
     write_settings_profiles(slugs)
     paths = [profile_path_for(s) for s in slugs]
     # rev 14: free the standbys' memory + settle Ollama BEFORE the bots spawn, so a

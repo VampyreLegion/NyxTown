@@ -167,9 +167,11 @@
       <span class="pill" id="ollamaStatus">Ollama: checking...</span>
       <span class="pill" id="slotsStatus">Slots: 0 / 3</span>
       <span class="pill" id="townModeStatus">Town mode: off</span>
+      <span class="pill" id="surveyorStatus">Surveyor: resting</span>
       <span class="pill" id="watchdogStatus">Watchdog: —</span>
       <span id="watchdogEvents" style="display:inline-flex;gap:4px;flex-wrap:wrap;margin-left:6px;"></span>
       <button onclick="toggleTownMode()">Town Mode</button>
+      <button onclick="toggleSurveyor()">Surveyor</button>
       <button class="primary" onclick="restartBots()">Restart Bots</button>
       <button onclick="stopBots()">Stop Bots</button>
     </div>
@@ -393,12 +395,13 @@
     }
 
     async function refreshAll() {
-      const [mRes, psRes, pRes, lRes, tRes] = await Promise.all([
+      const [mRes, psRes, pRes, lRes, tRes, sRes] = await Promise.all([
         fetch("/api/ollama/models").then(r => r.json()),
         fetch("/api/ollama/ps").then(r => r.json()),
         fetch("/api/profiles").then(r => r.json()),
         fetch("/api/server/logs?lines=100").then(r => r.json()),
         fetch("/api/town-mode").then(r => r.json()),
+        fetch("/api/surveyor").then(r => r.json()),
       ]);
 
       models = mRes.models || [];
@@ -412,6 +415,12 @@
       const tEl = document.getElementById("townModeStatus");
       tEl.textContent = tRes.town_mode ? "Town mode: ON (standbys freed)" : "Town mode: off";
       tEl.className = `pill ${tRes.town_mode ? "ok" : ""}`;
+
+      const svEl = document.getElementById("surveyorStatus");
+      svEl.textContent = sRes.enabled
+        ? (sRes.spawned ? "Surveyor: walking the square" : "Surveyor: woken (reseats)")
+        : "Surveyor: resting";
+      svEl.className = `pill ${sRes.enabled ? "ok" : ""}`;
 
       const bEl = document.getElementById("botStatus");
       bEl.textContent = lRes.running ? `Bots: running (PID ${lRes.pid})` : "Bots: stopped";
@@ -465,6 +474,26 @@
       if (!res.ok) return setToast("Delete failed.");
       selectedSlug = null;
       setToast("Deleted profile.");
+      await refreshAll();
+    }
+
+    async function toggleSurveyor() {
+      // rev 26: the Surveyor — Nyx in the square. Waking her reseats the town
+      // with six minds; resting her removes her from the next re-seat.
+      const on = document.getElementById("surveyorStatus").textContent.includes("walking");
+      const res = await fetch("/api/surveyor/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !on }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setToast(data.detail || "The Surveyor cannot wake now.");
+      } else {
+        setToast(data.enabled
+          ? `The Surveyor wakes${data.reseated ? " — she joins the re-seat." : "."}`
+          : `The Surveyor rests${data.reseated ? " — the re-seat excludes her." : "."}`);
+      }
       await refreshAll();
     }
 

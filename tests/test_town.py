@@ -257,3 +257,29 @@ def test_blueprint_status_done_fires_hooks(monkeypatch, tmp_path):
     # done twice must not double-honour
     tgl.set_blueprint_status("town-center", tgl.StatusIn(status="done"))
     assert len(honours) == 1
+
+
+# ── rev 26: the Surveyor — profile, toggle, inclusion logic ──────────────────
+def test_surveyor_profile_toggle_and_apply(tmp_path, monkeypatch):
+    import app as appmod
+
+    # the repo template: Basalt's mind, OpenAI-compatible, scaffold baked in
+    nyx = json.loads((GUI.parent / "town" / "profiles" / "nyx.json").read_text())
+    assert nyx["model"]["api"] == "openai"
+    assert ":8092/v1" in nyx["model"]["url"]      # Basalt serves /v1/chat/completions
+    assert nyx["model"]["model"] == "qwen4-basalt"  # the live serving pack
+    assert "Surveyor" in nyx["conversing"]
+    assert "$COMMAND_DOCS" in nyx["conversing"]    # the scaffold survives the persona
+
+    # the toggle is the single source
+    monkeypatch.setattr(appmod, "SURVEYOR_FILE", tmp_path / "surveyor.json")
+    assert appmod.surveyor_enabled() is False
+    appmod.set_surveyor(True)
+    assert appmod.surveyor_enabled() is True
+    appmod.set_surveyor(False)
+    assert appmod.surveyor_enabled() is False
+
+    # inclusion logic: woken -> joins; resting -> removed even if settings list her
+    assert appmod.surveyor_apply(["corvus"], True) == ["corvus", "nyx"]
+    assert appmod.surveyor_apply(["corvus", "nyx"], True) == ["corvus", "nyx"]
+    assert appmod.surveyor_apply(["corvus", "nyx"], False) == ["corvus"]
