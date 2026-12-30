@@ -221,7 +221,11 @@ def _rcon_recv(sock: socket.socket) -> tuple[int, int, str]:
 def rcon_command(cmd: str, timeout: float = 5.0) -> tuple[bool, str]:
     if not _rcon_enabled():
         return False, "RCON not configured (set MC_RCON_PASSWORD in env)"
-    safe_cmd = _mc_safe_str(cmd, limit=512)
+    # rev 28: the Written Book NBT runs ~1300 chars (the 1000-char body cap
+    # plus escaping) — the old 512 cap truncated it mid-string and Paper
+    # answered "Unclosed quoted string" while this still reported success
+    # (True means "Paper responded", not "Paper parsed it").
+    safe_cmd = _mc_safe_str(cmd, limit=2048)
     try:
         with socket.create_connection((RCON_HOST, RCON_PORT), timeout=timeout) as sock:
             sock.settimeout(timeout)
