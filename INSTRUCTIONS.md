@@ -1,6 +1,6 @@
 # NyxTown — Instructions
 
-**How to run the game and the interface — rev 1 (2026-12-30)**
+**How to run the game and the interface — rev 2 (2026-12-30)**
 
 ## What you need
 
@@ -28,9 +28,11 @@ Install the drop-ins from `systemd/ollama/` into
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 ```
 
-These set `KEEP_ALIVE=-1` (models stay resident), `MAX_LOADED_MODELS=3`,
-`CONTEXT_LENGTH` (8192 in town mode / 32768 normal), and bind Ollama to
-`0.0.0.0`.
+These set `KEEP_ALIVE=-1` (models stay resident), `MAX_LOADED_MODELS=3` (the two
+LLMs + the embedder resident together), `NUM_PARALLEL=2` (two concurrent villager
+requests per model without blowing up the KV cache), flash attention +
+`KV_CACHE_TYPE=q8_0` (halves KV memory), `CONTEXT_LENGTH` (8192 in town mode /
+32768 normal), and bind Ollama to `0.0.0.0:11434`.
 
 ### 2. mindcraft (the villager engine)
 

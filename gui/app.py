@@ -40,6 +40,13 @@
 # rev 12 (2026-12-30) — Town Map panel: embeds the Dynmap overhead view (:8123) in an
 #   iframe inside the GUI, with Open-full-map + Reload controls; the iframe src uses
 #   location.hostname so it works from the Deck or any LAN host.
+# rev 13 (2026-12-30) — Ollama town tuning (Legion): default qwen model aligned to
+#   qwen4:latest (the workers' actual brain, was a stale robit/… fallback); the model
+#   dropdown keeps pulling choices from `ollama list` (/api/ollama/models) with per-
+#   character assignment. _set_ollama_context now writes the FULL override.conf
+#   (HOST, MAX_LOADED_MODELS=3, NUM_PARALLEL=2, KEEP_ALIVE=-1, FLASH_ATTENTION,
+#   KV_CACHE_TYPE=q8_0 + the town/normal CONTEXT_LENGTH) so the Town Mode toggle
+#   preserves the tuning instead of clobbering it back to NUM_PARALLEL=1.
 import asyncio
 import json
 import os
@@ -71,7 +78,7 @@ MAX_LOADED_MODELS = int(os.getenv("OLLAMA_MAX_LOADED_MODELS", "4"))
 GUI_PORT = int(os.getenv("MC_TOWN_GUI_PORT", "8091"))
 
 DEFAULT_MODELS = {
-    "qwen": os.getenv("DEFAULT_QWEN_MODEL", "robit/qwen4-35b-a3b-obliterated:latest"),
+    "qwen": os.getenv("DEFAULT_QWEN_MODEL", "qwen4:latest"),
     "gemma": os.getenv("DEFAULT_GEMMA_MODEL", "gemma4:26b"),
     "embed": os.getenv("DEFAULT_EMBED_MODEL", "nomic-embed-text"),
 }
@@ -481,19 +488,26 @@ def _sh(cmd: list[str], input: str | None = None) -> str:
 
 
 def _set_ollama_context(ctx: int) -> None:
-    """Set ollama's context window by rewriting the canonical override.conf
-    drop-in — the single source for OLLAMA_CONTEXT_LENGTH, so there's no
-    alphabetical-order ambiguity with the other drop-ins. Town mode: 8192 so
-    qwen4+gemma+nomic all stay resident. Normal use: 32768. The file is
-    root-owned and the GUI runs as legion, so write through sudo tee."""
+    """Set ollama's town tuning by rewriting the canonical override.conf drop-in —
+    the single source for the town's Ollama config, so there's no alphabetical-order
+    ambiguity with the other drop-ins. Writes the full tuning (Legion rev 13):
+    MAX_LOADED_MODELS=3 (qwen4+gemma4:26b+nomic resident), NUM_PARALLEL=2, FLASH_ATTENTION
+    + q8_0 KV (halves KV memory), KEEP_ALIVE=-1, HOST. CONTEXT_LENGTH is parameterized:
+    8192 town mode / 32768 normal. Root-owned file; GUI runs as legion -> sudo tee."""
     f = "/etc/systemd/system/ollama.service.d/override.conf"
     content = (
         "[Service]\n"
-        "# OLLAMA_CONTEXT_LENGTH: 8192 in town mode (3 models resident at once),\n"
-        "# 32768 for normal use (singing / Basalt). The Town Mode toggle rewrites this.\n"
-        f"Environment=OLLAMA_CONTEXT_LENGTH={ctx}\n"
-        "Environment=OLLAMA_FLASH_ATTENTION=1\n"
-        "Environment=OLLAMA_NUM_PARALLEL=1\n"
+        "# Nyx Town Ollama tuning — 2 resident LLMs + embeddings (Legion, rev 13).\n"
+        "# MAX_LOADED_MODELS=3 keeps qwen4+gemma4:26b+nomic resident; NUM_PARALLEL=2\n"
+        "# allows 2 concurrent bot requests per model; FLASH_ATTENTION + q8_0 KV halve\n"
+        "# KV memory. CONTEXT_LENGTH: 8192 town mode / 32768 normal (this toggle).\n"
+        'Environment="OLLAMA_HOST=0.0.0.0:11434"\n'
+        'Environment="OLLAMA_MAX_LOADED_MODELS=3"\n'
+        'Environment="OLLAMA_NUM_PARALLEL=2"\n'
+        'Environment="OLLAMA_KEEP_ALIVE=-1"\n'
+        f'Environment="OLLAMA_CONTEXT_LENGTH={ctx}"\n'
+        'Environment="OLLAMA_FLASH_ATTENTION=1"\n'
+        'Environment="OLLAMA_KV_CACHE_TYPE=q8_0"\n'
     )
     _sh(["sudo", "tee", f], input=content)
     _sh(["sudo", "systemctl", "daemon-reload"])

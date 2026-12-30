@@ -1,6 +1,6 @@
 # NyxTown
 
-**An autonomous LLM village on Minecraft — rev 2 (2026-12-30)**
+**An autonomous LLM village on Minecraft — rev 3 (2026-12-30)**
 
 Nyx Town is a Minecraft world (Paper 1.21.1) inhabited by five LLM villagers who
 think, talk, build, govern, and read the news on their own. It runs on **Nyx**,
@@ -13,6 +13,12 @@ This repo is everything we built **around** Minecraft — the control GUI, the
 villager personas, the game config, the newspaper, the systemd units, and the
 Ollama tuning. The Minecraft server software itself (Paper) and the downloaded
 plugins (Dynmap) are *not* vendored here; see `INSTRUCTIONS.md` to fetch them.
+
+**The living town is live on the Nyx Studios LAN** — the control GUI is at
+**http://192.168.1.236:8091/** (persona & model control, Town Watch, Council
+Minutes, the Gazette, Town Mode, and the embedded Town Map), the overhead
+Dynmap world map is at http://192.168.1.236:8123/, and the live bot view is at
+http://192.168.1.236:8081/.
 
 ## The villagers
 
@@ -38,6 +44,15 @@ All three stay **resident** (`OLLAMA_KEEP_ALIVE=-1`) so the town never waits on
 a cold model. In town mode the context window drops to **8192** so all three fit
 in unified memory at once (no eviction cycle); normal use restores **32768**.
 
+The Ollama service is tuned for exactly this workload (`systemd/ollama/`):
+`MAX_LOADED_MODELS=3` (the two LLMs + the embedder stay resident together),
+`NUM_PARALLEL=2` (two concurrent villager requests per model without blowing up
+the KV cache), flash attention + `OLLAMA_KV_CACHE_TYPE=q8_0` (halves KV memory —
+critical when sharing 128 GB unified memory with Basalt and PaperMC). The GUI's
+model dropdown reads the live `ollama list`, and every character keeps its own
+brain — the defaults are `gemma4:26b` for Corvus and `qwen4:latest` for the four
+workers.
+
 > Nyx's *own* assistant (Hermes) runs on a separate engine — Basalt's
 > `qwen4-35B-A3B-Uncensored` at :8092. That is **not** part of the town; the
 > town's four workers use Ollama's `qwen4:latest`. Two qwen4s, two engines.
@@ -55,8 +70,8 @@ in unified memory at once (no eviction cycle); normal use restores **32768**.
   town's replies, parsed action-item assignments, and standing orders (each
   villager's current goal) into one panel, and snapshots them to `council.md`.
 - **Town Watch** — live villager status (persona, model, latest thought).
-- **Control GUI** (:8091) — persona & model control, Gazette seeding, Town Mode
-  toggle, bot restart.
+- **Control GUI** — http://192.168.1.236:8091/ — persona & model control,
+  Gazette seeding, Town Mode toggle, bot restart, and the embedded Town Map.
 - **Dynmap** (:8123) — overhead web map of the whole world; **embedded as the Town Map panel in the control GUI** (rev 12), so you can watch the village and every villager's marker without leaving the interface.
 - **Town Mode** — one toggle that frees memory for the game: stops the standby
   services (ComfyUI, musicgen, the Docker apps) and shrinks the Ollama context
@@ -75,7 +90,7 @@ in unified memory at once (no eviction cycle); normal use restores **32768**.
 ## Repo layout
 
 ```
-gui/app.py                  # the control GUI (FastAPI, rev 12)
+gui/app.py                  # the control GUI (FastAPI, rev 13)
 gui/news/seeds.json         # user-seeded Gazette stories
 town/settings.js            # mindcraft game config (profiles, init_message, Gazette)
 town/profiles/*.json        # the five villager personas
