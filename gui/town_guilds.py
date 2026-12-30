@@ -50,6 +50,7 @@ def init(log_path: Path | None = None,
 
 GUILDS_FILE = tf.DATA_DIR / "guilds.json"
 BLUEPRINTS_FILE = tf.DATA_DIR / "blueprints.json"
+PINS_FILE = tf.DATA_DIR / "pins.json"
 
 # ── seeds (written on first read, like the constitution) ─────────────────────
 
@@ -103,6 +104,73 @@ def load_blueprints() -> list[dict[str, Any]]:
         data = _default_blueprints()
         tf._write_json(BLUEPRINTS_FILE, data)
     return data
+
+
+# ── rev 28: Dynmap pins — active sites on the live map ───────────────────────
+
+def _pin_label(name: str) -> str:
+    # rev 18 lesson (landmarks): a literal " would break the dmarker argument.
+    return tf._mc_safe_str(name, 48).replace('"', "'")
+
+
+def _desired_pins() -> list[dict[str, Any]]:
+    """Everything that SHOULD be on the map: active blueprints and unfinished
+    bounties that carry coordinates."""
+    pins: list[dict[str, Any]] = []
+    for bp in load_blueprints():
+        if bp.get("status") != "active":
+            continue
+        t = bp.get("target") or {}
+        if t.get("x") is None or t.get("z") is None:
+            continue
+        pins.append({"id": f"bp-{bp['id']}",
+                     "label": _pin_label(bp.get("name") or "Blueprint"),
+                     "icon": "house", "x": int(t["x"]), "y": int(t.get("y") or 64),
+                     "z": int(t["z"]), "world": "world", "kind": "blueprint"})
+    for b in tf._load_bounties():
+        if b.get("status") not in ("open", "claimed"):
+            continue
+        if b.get("x") is None or b.get("z") is None:
+            continue
+        pins.append({"id": f"bounty-{b['id']}",
+                     "label": _pin_label(b.get("title") or "Bounty"),
+                     "icon": "sign", "x": int(b["x"]), "y": int(b.get("y") or 64),
+                     "z": int(b["z"]), "world": "world", "kind": "bounty"})
+    return pins
+
+
+def _load_pins() -> list[dict[str, Any]]:
+    data = tf._read_json(PINS_FILE, [])
+    return data if isinstance(data, list) else []
+
+
+def sync_pins() -> dict[str, Any]:
+    """rev 28: reconcile the Dynmap map with the town's state — temporary
+    dmarker pins for active blueprint sites and open bounties, cleared when
+    the work finishes. SYNC core (the guild routes are sync/threadpool); the
+    async bounty routes wrap it in asyncio.to_thread."""
+    desired = {p["id"]: p for p in _desired_pins()}
+    current = {p["id"]: p for p in _load_pins()}
+    rcon_ok = bool(tf.DYNMAP_USE_RCON and tf._rcon_enabled())
+    added, removed = [], []
+    for pid, p in desired.items():
+        if pid in current:
+            continue
+        if rcon_ok:
+            cmd = (f'dmarker add id:{pid} "{p["label"]}" icon:{p["icon"]} '
+                   f'x:{p["x"]} y:{p["y"]} z:{p["z"]} world:{p["world"]}')
+            tf.rcon_command(cmd)
+        added.append(pid)
+    for pid in current:
+        if pid in desired:
+            continue
+        if rcon_ok:
+            tf.rcon_command(f"dmarker delete id:{pid}")
+        removed.append(pid)
+    if added or removed:
+        tf._write_json(PINS_FILE, list(desired.values()))
+    return {"added": added, "removed": removed, "rcon_synced": rcon_ok,
+            "pins": list(desired.values())}
 
 
 # ── membership: charter + craft ───────────────────────────────────────────────
@@ -352,6 +420,7 @@ def post_blueprint(bp: BlueprintIn) -> dict[str, Any]:
                            category="build", author=bp.author.strip() or "Mira")
             except Exception:
                 pass
+    sync_pins()  # rev 28: the new site gets a Dynmap pin
     return {"posted": bid, "blueprints": len(bps)}
 
 
@@ -394,6 +463,7 @@ def set_blueprint_status(bid: str, s: StatusIn) -> dict[str, Any]:
         tf._write_json(BLUEPRINTS_FILE, bps)
         if s.status == "done" and old != "done":
             _complete_blueprint(bp, s.note)
+    sync_pins()  # rev 28: done/cancelled clears the pin; reactivated sites get one
     return {"blueprint": bid, "status": s.status,
             "progress": bp.get("progress", 0)}
 
@@ -451,5 +521,20 @@ def report_blueprint(bid: str, r: ReportIn) -> dict[str, Any]:
         tf._write_json(BLUEPRINTS_FILE, bps)
         if newly_done:
             _complete_blueprint(bp, r.note)
+            sync_pins()  # rev 28: the finished site comes off the map
         return {"blueprint": bid, "progress": bp.get("progress", 0),
                 "status": bp.get("status"), "left": left}
+
+
+@router.get("/api/pins")
+def get_pins() -> dict[str, Any]:
+    """rev 28: the live Dynmap pins — active blueprint sites + open bounties."""
+    return {"pins": _load_pins(), "dynmap_port": tf.DYNMAP_PORT,
+            "rcon_markers": bool(tf.DYNMAP_USE_RCON and tf._rcon_enabled())}
+
+
+@router.post("/api/pins/sync")
+def pins_sync() -> dict[str, Any]:
+    """rev 28: reconcile pins now — state changes already sync, this is the
+    manual lever after a Dynmap restart or a dmarker purge."""
+    return sync_pins()

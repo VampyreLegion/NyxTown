@@ -145,6 +145,50 @@ async def _dusk_watch() -> None:
     marker.touch()
 
 
+# ── rev 28: Gazette-on-join — the paper reaches the Decks in-game ───────────
+def _gazette_join_registry(today: str) -> Path:
+    return tf.APP_DIR / "news" / f".gazette-join-{today}.json"
+
+
+async def _gazette_join_watch() -> None:
+    """rev 28: when a giant joins, hand them today's Gazette as a Written Book
+    — once per player per day (a per-day registry file). Runs BEFORE the
+    bot-running gate: players get the paper even while the town is parked.
+    Mark-on-success (rev 24b): a failed RCON send retries on a later tick."""
+    from datetime import date
+    today = date.today().isoformat()
+    reg = _gazette_join_registry(today)
+    if not tf._rcon_enabled() or not tf.MC_LOG.exists():
+        return
+    try:
+        delivered = set(json.loads(reg.read_text(encoding="utf-8")).get("delivered", []))
+    except Exception:
+        delivered = set()
+    import town_gazette as tgz
+    entry = tgz.gazette_book_entry()
+    if entry is None:
+        return  # nothing published yet — retry when there is something to bind
+    try:
+        tail = tf.MC_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]
+    except Exception:
+        return
+    giants = tf._giants()
+    for line in tail:
+        m = re.search(r": (\w+) joined the game$", line)
+        if not m or m.group(1) not in giants:
+            continue
+        name = m.group(1)
+        if name in delivered:
+            continue
+        ok, _ = await asyncio.to_thread(tf.rcon_command, tf._written_book_give_cmd(entry, name))
+        if not ok:  # rev 24b: mark only what actually landed
+            continue
+        delivered.add(name)
+        _wd_event("gazette-join", f"{name} received today's Gazette")
+        reg.parent.mkdir(parents=True, exist_ok=True)
+        reg.write_text(json.dumps({"delivered": sorted(delivered)}), encoding="utf-8")
+
+
 async def idle_watchdog() -> None:
     last_nudge: dict[str, float] = {}
     last_wake = 0.0
@@ -152,6 +196,7 @@ async def idle_watchdog() -> None:
         try:
             await asyncio.sleep(WD_TICK_SECS)
             WATCHDOG_STATE["ticks"] += 1
+            await _gazette_join_watch()  # rev 28 — before the bot gate: the paper reaches players even when the town is parked
             if not await asyncio.to_thread(_town_bot_pids):
                 WATCHDOG_STATE["last_report"] = "bots not running"
                 continue

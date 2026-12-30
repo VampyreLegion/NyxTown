@@ -325,6 +325,108 @@ def test_blueprint_report_cancelled_and_partial(monkeypatch, tmp_path):
     assert res2["progress"] == 22 and res2["left"] == 280
 
 
+# ── rev 28: Gazette-on-join + Dynmap pins ────────────────────────────────────
+def test_gazette_book_entry(monkeypatch, tmp_path):
+    import town_gazette as tgz
+    latest = tmp_path / "latest.md"
+    latest.write_text("# The Nyx Gazette\n", encoding="utf-8")
+    heads = tmp_path / "headlines.json"
+    heads.write_text(json.dumps([{"title": "The Town Center rises."},
+                                 {"title": "Bounties open."}]), encoding="utf-8")
+    monkeypatch.setattr(tgz, "LATEST_MD", latest)
+    monkeypatch.setattr(tgz, "HEADLINES_JSON", heads)
+    monkeypatch.setattr(tgz, "_load_seeds",
+                        lambda: [{"story": "Mira laid the first stones."}])
+    entry = tgz.gazette_book_entry()
+    assert entry and entry["title"].startswith("Nyx Gazette ")
+    assert "THE NYX GAZETTE" in entry["body"]
+    assert "The Town Center rises" in entry["body"]  # rstrip(".") — no period
+    assert "Mira laid the first stones." in entry["body"]
+    # nothing published -> None (the route 422s, the watcher waits)
+    latest.unlink()
+    assert tgz.gazette_book_entry() is None
+
+
+def test_gazette_join_watch(monkeypatch, tmp_path):
+    import asyncio
+    import town_features as tf2
+    import town_watchdog as twd
+    import town_gazette as tgz
+    log = tmp_path / "latest.log"
+    log.write_text("23:59:01 server info\n"
+                   "[23:59:02] [Server thread/INFO]: Maia joined the game\n"
+                   "[23:59:03] [Server thread/INFO]: NotAGiant joined the game\n"
+                   "[23:59:04] [Server thread/INFO]: VampyreLegion joined the game\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(tf2, "MC_LOG", log)
+    monkeypatch.setattr(tf2, "_giants", lambda: {"Maia", "VampyreLegion"})
+    monkeypatch.setattr(tf2, "_rcon_enabled", lambda: True)
+    sent: list[str] = []
+    monkeypatch.setattr(tf2, "rcon_command",
+                        lambda cmd: (sent.append(cmd) or (True, "")))
+    monkeypatch.setattr(tgz, "gazette_book_entry",
+                        lambda: {"id": "g", "title": "Nyx Gazette X",
+                                 "author": "Nyx Gazette", "body": "paper"})
+    from datetime import date
+    today = date.today().isoformat()
+    reg = tmp_path / "news" / f".gazette-join-{today}.json"
+    monkeypatch.setattr(twd, "_gazette_join_registry", lambda d: reg)
+    asyncio.run(twd._gazette_join_watch())
+    # both giants got the paper; the non-giant did not
+    assert len(sent) == 2
+    assert any("Maia" in c for c in sent)
+    assert any("VampyreLegion" in c for c in sent)
+    delivered = json.loads(reg.read_text())["delivered"]
+    assert delivered == ["Maia", "VampyreLegion"]
+    # second tick: nobody is handed the paper twice
+    sent.clear()
+    asyncio.run(twd._gazette_join_watch())
+    assert sent == []
+
+
+def test_pins_sync(monkeypatch, tmp_path):
+    import town_features as tf2
+    import town_guilds as tgl
+    monkeypatch.setattr(tgl, "BLUEPRINTS_FILE", tmp_path / "blueprints.json")
+    monkeypatch.setattr(tgl, "PINS_FILE", tmp_path / "pins.json")
+    monkeypatch.setattr(tf2, "BOUNTIES_FILE", tmp_path / "bounties.json")
+    monkeypatch.setattr(tf2, "DYNMAP_USE_RCON", True)
+    monkeypatch.setattr(tf2, "_rcon_enabled", lambda: True)
+    cmds: list[str] = []
+    monkeypatch.setattr(tf2, "rcon_command",
+                        lambda cmd: (cmds.append(cmd) or (True, "")))
+    tgl.load_blueprints()  # seeds the active Town Center
+
+    # the active site gets a pin
+    res = tgl.sync_pins()
+    assert res["added"] == ["bp-town-center"]
+    assert cmds and cmds[0].startswith("dmarker add id:bp-town-center")
+    pins_file = json.loads((tmp_path / "pins.json").read_text())
+    assert [p["id"] for p in pins_file] == ["bp-town-center"]
+
+    # a bounty WITHOUT coords never pins; one WITH coords does
+    tf2._write_json(tf2.BOUNTIES_FILE, [
+        {"id": "b1", "title": "Gather oak", "status": "open"},
+        {"id": "b2", "title": "Dig the quarry", "status": "open",
+         "x": 100, "y": 64, "z": -50},
+    ])
+    cmds.clear()
+    res2 = tgl.sync_pins()
+    assert res2["added"] == ["bounty-b2"]
+    assert cmds == ['dmarker add id:bounty-b2 "Dig the quarry" icon:sign x:100 y:64 z:-50 world:world']
+
+    # done blueprint + completed bounty clear their pins
+    cmds.clear()
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="done"))
+    bounties = json.loads((tmp_path / "bounties.json").read_text())
+    bounties[1]["status"] = "done"
+    tf2._write_json(tf2.BOUNTIES_FILE, bounties)
+    tgl.sync_pins()
+    assert json.loads((tmp_path / "pins.json").read_text()) == []
+    assert any(c.startswith("dmarker delete id:bp-town-center") for c in cmds)
+    assert any(c.startswith("dmarker delete id:bounty-b2") for c in cmds)
+
+
 # ── rev 26: the Surveyor — profile, toggle, inclusion logic ──────────────────
 def test_surveyor_profile_toggle_and_apply(tmp_path, monkeypatch):
     import app as appmod

@@ -249,6 +249,10 @@ class BountyCreate(BaseModel):
     reward: str = ""
     posted_by: str = "VampyreLegion"
     suggested_role: str = ""
+    # rev 28: optional site coords — a bounty WITH a site gets a Dynmap pin
+    x: int | None = None
+    y: int | None = None
+    z: int | None = None
 
 
 class BountyClaim(BaseModel):
@@ -946,9 +950,13 @@ async def create_bounty(payload: BountyCreate) -> dict[str, Any]:
         "id": uuid.uuid4().hex[:8], "title": title, "reward": _clean_text(payload.reward, 64),
         "posted_by": _clean_text(payload.posted_by, 32), "suggested_role": _clean_text(payload.suggested_role, 32),
         "status": "open", "claimed_by": "", "created_at": _now_iso(),
+        "x": payload.x, "y": payload.y, "z": payload.z,  # rev 28: site coords (may be None)
     }
     items.append(bounty)
     _write_json(BOUNTIES_FILE, items)
+    if bounty["x"] is not None and bounty["z"] is not None:
+        import town_guilds as tgl  # rev 28: lazy — town_guilds imports tf at module level
+        await asyncio.to_thread(tgl.sync_pins)
     return bounty
 
 
@@ -989,6 +997,8 @@ async def complete_bounty(bounty_id: str) -> dict[str, Any]:
                 )
                 if _rcon_enabled() else {"sent": False}
             )
+            import town_guilds as tgl  # rev 28: the finished bounty comes off the map
+            await asyncio.to_thread(tgl.sync_pins)
             return {**b, "honoured": bool(honoured.get("sent"))}
     raise HTTPException(status_code=404, detail="Bounty not found")
 
@@ -1002,6 +1012,8 @@ async def delete_bounty(bounty_id: str) -> dict[str, Any]:
     if len(kept) == len(items):
         raise HTTPException(status_code=404, detail="Bounty not found")
     _write_json(BOUNTIES_FILE, kept)
+    import town_guilds as tgl  # rev 28
+    await asyncio.to_thread(tgl.sync_pins)
     return {"deleted": True, "id": bid}
 
 

@@ -365,15 +365,13 @@ async def news_publish() -> dict[str, Any]:
     return result
 
 
-@router.post("/api/news/book")
-async def news_book(player: str = "VampyreLegion") -> dict[str, Any]:
-    """rev 24: today's paper as a Written Book for joining players — the Steam
-    Decks read the Gazette in Minecraft without opening :8091. Reuses the
-    chronicle Written Book path; pages are the paper's own sections."""
+def gazette_book_entry() -> dict[str, Any] | None:
+    """rev 28: today's paper as a Written Book entry — masthead + headlines +
+    the town's own stories (the Written Book path caps bodies at 1000 chars).
+    None when nothing is published yet. Shared by POST /api/news/book and the
+    watchdog's Gazette-on-join delivery."""
     if not LATEST_MD.exists():
-        raise HTTPException(status_code=422, detail="Nothing to bind — publish the Gazette first")
-    # rev 24: the book carries a CONDENSED issue — the Written Book path caps
-    # bodies at 1000 chars, so masthead + headlines + the town's own stories.
+        return None
     heads: list[str] = []
     try:
         for h in json.loads(HEADLINES_JSON.read_text(encoding="utf-8"))[:5]:
@@ -389,12 +387,22 @@ async def news_book(player: str = "VampyreLegion") -> dict[str, Any]:
     if town_txt:
         body += "\nFrom the town: " + town_txt[:300] + "\n"
     body += "\nOpen :8091 for the full paper, spoken aloud at seven."
-    entry = {"id": f"gazette-{date.today().isoformat()}",
-             # rev 24b: 22 chars — "The Nyx Gazette — December 30, 2026" (35)
-             # was clipped mid-word by the 32-char title limit.
-             "title": f"Nyx Gazette {date.today().isoformat()}",
-             "author": "Nyx Gazette",
-             "body": body[:1000]}
+    return {"id": f"gazette-{date.today().isoformat()}",
+            # rev 24b: 22 chars — "The Nyx Gazette — December 30, 2026" (35)
+            # was clipped mid-word by the 32-char title limit.
+            "title": f"Nyx Gazette {date.today().isoformat()}",
+            "author": "Nyx Gazette",
+            "body": body[:1000]}
+
+
+@router.post("/api/news/book")
+async def news_book(player: str = "VampyreLegion") -> dict[str, Any]:
+    """rev 24: today's paper as a Written Book for joining players — the Steam
+    Decks read the Gazette in Minecraft without opening :8091. rev 28: the
+    entry builder is shared with the watchdog's Gazette-on-join delivery."""
+    entry = gazette_book_entry()
+    if entry is None:
+        raise HTTPException(status_code=422, detail="Nothing to bind — publish the Gazette first")
     cmd = tf._written_book_give_cmd(entry, player)
     sent, detail = (await asyncio.to_thread(tf.rcon_command, cmd)) if tf._rcon_enabled() else (False, "RCON disabled")
     return {"command": cmd[:120], "sent": sent, "detail": detail, "player": player}
