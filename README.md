@@ -1,6 +1,6 @@
 # NyxTown
 
-**An autonomous LLM village on Minecraft — rev 1 (2026-12-30)**
+**An autonomous LLM village on Minecraft — rev 2 (2026-12-30)**
 
 Nyx Town is a Minecraft world (Paper 1.21.1) inhabited by five LLM villagers who
 think, talk, build, govern, and read the news on their own. It runs on **Nyx**,
@@ -57,7 +57,7 @@ in unified memory at once (no eviction cycle); normal use restores **32768**.
 - **Town Watch** — live villager status (persona, model, latest thought).
 - **Control GUI** (:8091) — persona & model control, Gazette seeding, Town Mode
   toggle, bot restart.
-- **Dynmap** (:8123) — overhead web map of the whole world.
+- **Dynmap** (:8123) — overhead web map of the whole world; **embedded as the Town Map panel in the control GUI** (rev 12), so you can watch the village and every villager's marker without leaving the interface.
 - **Town Mode** — one toggle that frees memory for the game: stops the standby
   services (ComfyUI, musicgen, the Docker apps) and shrinks the Ollama context
   window so the town's models stay resident.
@@ -75,7 +75,7 @@ in unified memory at once (no eviction cycle); normal use restores **32768**.
 ## Repo layout
 
 ```
-gui/app.py                  # the control GUI (FastAPI, rev 11)
+gui/app.py                  # the control GUI (FastAPI, rev 12)
 gui/news/seeds.json         # user-seeded Gazette stories
 town/settings.js            # mindcraft game config (profiles, init_message, Gazette)
 town/profiles/*.json        # the five villager personas

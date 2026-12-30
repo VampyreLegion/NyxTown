@@ -37,6 +37,9 @@
 #   to 8192 (so qwen4+gemma+nomic all stay resident, no eviction cycle); town_up()
 #   restores 32768 for normal (singing/Basalt) use. Also: orphan-safe is_running()/pid()
 #   detect bots that survive GUI restarts (KillMode=process).
+# rev 12 (2026-12-30) — Town Map panel: embeds the Dynmap overhead view (:8123) in an
+#   iframe inside the GUI, with Open-full-map + Reload controls; the iframe src uses
+#   location.hostname so it works from the Deck or any LAN host.
 import asyncio
 import json
 import os
@@ -1065,6 +1068,20 @@ HTML_PAGE = """<!doctype html>
 
     <section class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:15px;">🗺 Town Map — the whole village from above, every villager marked</h3>
+        <span class="pill" id="mapStatus">Dynmap</span>
+      </div>
+      <div class="feed-label">overhead view — the player markers are Elena, Mira, Rowan, Julian &amp; Corvus (and you)</div>
+      <iframe id="townMapFrame" title="Nyx Town overhead map" loading="lazy"
+              style="width:100%; height:520px; border:1px solid rgba(255,255,255,.12); border-radius:10px; background:#0b0f14;"></iframe>
+      <div class="news-btns" style="margin-top:8px;">
+        <button onclick="openMap()">🗺 Open full map ↗</button>
+        <button onclick="reloadMap()">🔄 Reload map</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
         <h3 style="margin:0; font-size:15px;">📰 The Nyx Gazette — the town paper that seeds ideas</h3>
         <span class="pill" id="newsStatus">loading…</span>
       </div>
@@ -1429,10 +1446,22 @@ HTML_PAGE = """<!doctype html>
       document.getElementById("councilStatus").textContent = (c.announcements || []).length + " announcements · " + (c.assignments || []).length + " action items";
     }
 
+    const MAP_BASE = "http://" + location.hostname + ":8123/";
+    function initMap() {
+      const f = document.getElementById("townMapFrame");
+      if (f) f.src = MAP_BASE;
+    }
+    function openMap() { window.open(MAP_BASE, "_blank", "noopener"); }
+    function reloadMap() {
+      const f = document.getElementById("townMapFrame");
+      if (f) f.src = MAP_BASE + "?r=" + Date.now();
+    }
+
     refreshAll();
     refreshWatch();
     loadNews();
     loadCouncil();
+    initMap();
     setInterval(refreshAll, 4000);
     setInterval(refreshWatch, 8000);
     setInterval(loadCouncil, 15000);
