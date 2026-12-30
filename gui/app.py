@@ -135,6 +135,12 @@
 #   22-char title; festival/dusk markers only on success + mkdir'd; player
 #   dropdown for the book; restore toast surfaces a slow RCON boot; init()
 #   contract + book regression tests.
+# rev 25 (2026-12-30) — GUILDS & BLUEPRINTS: gui/town_guilds.py (roadmap
+#   feature 9): guild registry (charter + chair + craft-detected membership
+#   from newAction work in bots.log), blueprint store (block-diff targets —
+#   Mira posts the Town Center from Legion's seed story and polls
+#   /api/blueprints/active), completion rings the honours bells. The guild
+#   line rides the Corvus agenda via guild_summary_fn.
 import asyncio
 import bisect
 import json
@@ -160,6 +166,7 @@ import town_features  # rev 17 — the town-operations add-on module
 import town_gazette
 import town_saves
 import town_watchdog
+import town_guilds
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 MINDCRAFT_DIR = Path(os.getenv("MINDCRAFT_DIR", str(Path.home() / "mindcraft"))).resolve()
@@ -1049,12 +1056,19 @@ town_gazette.init(atomic_write_text=atomic_write_text, _safe_http_url=_safe_http
                   HISTORY_DIR=HISTORY_DIR, DREAMS_DIR=DREAMS_DIR, COUNCIL_MD=COUNCIL_MD,
                   BOTS_DIR=BOTS_DIR, KOKORO_URL=KOKORO_URL, KOKORO_VOICE=KOKORO_VOICE,
                   COUNCIL_NAMES=COUNCIL_NAMES,
-                  load_all_profiles=load_all_profiles, profile_path_for=profile_path_for)
+                  load_all_profiles=load_all_profiles, profile_path_for=profile_path_for,
+                  guild_summary_fn=town_guilds.guild_summary)
 town_saves.init(_guard_throne=_guard_throne, bot_manager=bot_manager, _sh=_sh,
                 restart_bots=restart_bots)
+# rev 25: guilds & blueprints — the culture layer. Guild membership is
+# detected from newAction craft in bots.log; blueprint completion rings the
+# honours bells and writes the chronicle.
+town_guilds.init(log_path=LOG_PATH, honour=town_features.honour,
+                 chronicle=town_features._append_chronicle)
 app.include_router(town_watchdog.router)
 app.include_router(town_gazette.router)
 app.include_router(town_saves.router)
+app.include_router(town_guilds.router)
 
 
 @app.get("/static/features.js")

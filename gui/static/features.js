@@ -34,6 +34,7 @@
           <button data-tab="landmarks">Landmarks</button>
           <button data-tab="skills">Skills &amp; Events</button>
           <button data-tab="saves">Saves &amp; Law</button>
+          <button data-tab="guilds">Guilds</button>
         </div>
       </div>
       <div id="featBody" class="gossip-feed" style="max-height:none;"></div>
@@ -164,6 +165,49 @@
             </div>
             <div class="actions"><button class="primary" data-act="amend">Amend the Constitution</button></div>
           `;
+        } else if (tab === "guilds") {
+          // rev 25: guilds & blueprints — the culture layer.
+          const [d, bps] = await Promise.all([api("/api/guilds"), api("/api/blueprints")]);
+          const guildOpts = d.guilds.map((g) => `<option value="${safeEsc(g.id)}">${safeEsc(g.name)}</option>`).join("");
+          body.innerHTML = `
+            <div class="g" style="margin-bottom:8px;"><b>GUILDS</b> — charter, chair, and who builds with whom. Membership grows by craft: a villager whose newAction work matches a guild's domain is detected as an apprentice.</div>
+            ${d.guilds.map((g) => `
+              <div class="g" style="border:1px solid #334155;border-radius:8px;padding:8px;margin-bottom:8px;">
+                <b>${safeEsc(g.name)}</b> — chair ${safeEsc(g.chair || "?")} · founded ${safeEsc(g.founded || "?")}<br>
+                members: ${safeEsc((g.members_all || []).join(", ") || "—")}
+                ${(g.members_detected || []).length ? ` · <span style="opacity:.75">detected: ${safeEsc(g.members_detected.join(", "))}</span>` : ""}<br>
+                <span style="opacity:.85;">${safeEsc(g.charter || "")}</span>
+              </div>`).join("")}
+            <div class="g" style="opacity:.75;margin-bottom:8px;">Skill libraries: ${Object.entries(d.skill_libraries || {}).map(([k, v]) => `${safeEsc(k)} ×${v}`).join(", ") || "none yet"}</div>
+            <div class="row-2">
+              <div class="field"><label>Found a guild</label><input id="glName" placeholder="The Cartographers' Guild" /><input id="glChair" value="Corvus" placeholder="chair" style="margin-top:4px;" /></div>
+              <div class="field"><label>Charter</label><input id="glCharter" placeholder="What the guild stands for" /></div>
+            </div>
+            <div class="actions">
+              <button class="primary" data-act="guildFound">Found the Guild</button>
+              <select id="glJoinWho" style="padding:4px 6px;">${guildOpts}</select>
+              <input id="glJoinV" placeholder="villager" value="Rowan" style="width:110px;" />
+              <button data-act="guildJoin">Join</button>
+            </div>
+            <div class="feed-label" style="margin-top:12px;">BLUEPRINTS — block-diff targets; Mira polls /api/blueprints/active and builds until converged.</div>
+            ${bps.blueprints.map((b) => `
+              <div class="g" style="border:1px solid #334155;border-radius:8px;padding:8px;margin-bottom:8px;">
+                <b>${safeEsc(b.name)}</b> · ${safeEsc(b.status)} · progress ${b.progress || 0}% · by ${safeEsc(b.author || "?")}${(b.assigned || []).length ? ` · crew: ${safeEsc(b.assigned.join(", "))}` : ""}<br>
+                <span style="opacity:.75">target ${b.target.x},${b.target.y},${b.target.z} · ${Object.keys(b.blocks || {}).length} block kinds</span>
+                ${(b.status !== "done" && b.status !== "cancelled") ? `
+                  <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    <button data-act="bpStatus" data-id="${safeEsc(b.id)}" data-st="building">Start building</button>
+                    <input id="bpProg_${safeEsc(b.id)}" type="number" min="0" max="100" value="${b.progress || 0}" style="width:64px;" />%
+                    <button data-act="bpStatus" data-id="${safeEsc(b.id)}" data-st="done">Complete</button>
+                    <button data-act="bpStatus" data-id="${safeEsc(b.id)}" data-st="cancelled">Cancel</button>
+                  </div>` : ""}
+              </div>`).join("") || '<div class="g">No blueprints yet.</div>'}
+            <div class="row-2" style="margin-top:8px;">
+              <div class="field"><label>Post a blueprint</label><input id="bpName" placeholder="The Watchtower" /><input id="bpAuthor" value="Mira" placeholder="author" style="margin-top:4px;" /></div>
+              <div class="field"><label>Target x,y,z</label><input id="bpTarget" placeholder="12,64,-24" /><input id="bpBlocks" placeholder="oak_planks:160, cobblestone:96" style="margin-top:4px;" /></div>
+            </div>
+            <div class="actions"><button class="primary" data-act="bpPost">Post Blueprint</button></div>
+          `;
         }
       } catch (err) {
         body.innerHTML = `<div class="g">Error: ${safeEsc(err.message)}</div>`;
@@ -270,6 +314,37 @@
         } else if (act === "skillToggle") {
           await postJson("/api/skills/toggle", { bot: abtn.dataset.bot, filename: abtn.dataset.file, enable: abtn.dataset.enable === "true" });
           toast("Skill toggled."); render();
+        } else if (act === "guildFound") {
+          const r = await postJson("/api/guilds", {
+            name: document.getElementById("glName").value,
+            charter: document.getElementById("glCharter").value,
+            chair: document.getElementById("glChair").value,
+          });
+          toast(`Founded: ${r.founded}`); render();
+        } else if (act === "guildJoin") {
+          const r = await postJson(`/api/guilds/${encodeURIComponent(document.getElementById("glJoinWho").value)}/join`, { villager: document.getElementById("glJoinV").value });
+          toast(`Members: ${(r.members || []).join(", ")}`); render();
+        } else if (act === "bpPost") {
+          const [tx, ty, tz] = (document.getElementById("bpTarget").value || "").split(",").map((n) => parseInt((n || "").trim(), 10) || 0);
+          const blocks = {};
+          for (const pair of (document.getElementById("bpBlocks").value || "").split(",")) {
+            const [k, v] = pair.split(":").map((n) => (n || "").trim());
+            if (k && /^\d+$/.test(v || "")) blocks[k] = parseInt(v, 10);
+          }
+          const r = await postJson("/api/blueprints", {
+            name: document.getElementById("bpName").value,
+            author: document.getElementById("bpAuthor").value,
+            target: { x: tx, y: ty || 64, z: tz },
+            blocks,
+          });
+          toast(`Posted: ${r.posted}`); render();
+        } else if (act === "bpStatus") {
+          const id = abtn.dataset.id;
+          const progEl = document.getElementById("bpProg_" + id);
+          const bodyIn = { status: abtn.dataset.st };
+          if (progEl && progEl.value !== "") bodyIn.progress = parseInt(progEl.value, 10);
+          const r = await postJson(`/api/blueprints/${encodeURIComponent(id)}/status`, bodyIn);
+          toast(`${id} → ${r.status} (${r.progress}%)`); render();
         }
       } catch (err) {
         toast(`Error: ${err.message}`);

@@ -173,6 +173,14 @@ def _corvus_agenda(headlines: list[dict[str, str]], seeds: list[dict[str, str]])
             agenda += f" CONSTITUTION: {csum}."
     except Exception:
         pass
+    try:  # rev 25: the guilds ride with the paper too
+        gsum_fn = _deps.get("guild_summary_fn")
+        if gsum_fn:
+            gsum = _sanitize_gazette(gsum_fn())
+            if gsum:
+                agenda += f" {gsum}"
+    except Exception:
+        pass
     return agenda
 
 

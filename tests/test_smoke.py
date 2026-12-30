@@ -58,6 +58,9 @@ def test_every_route_mounted():
         "/api/server/restart-bots", "/api/server/stop-bots", "/api/server/logs",
         "/api/constitution", "/api/constitution/amend",
         "/api/chronicle/{entry_id}/book",
+        "/api/guilds", "/api/guilds/{gid}/join",
+        "/api/blueprints", "/api/blueprints/active",
+        "/api/blueprints/{bid}/status",
     ]:
         assert must in paths, f"route missing: {must}"
 
@@ -67,7 +70,7 @@ def test_init_contract():
     a typo in app.py's init calls would otherwise surface as a NameError deep
     inside a request handler, at the worst moment."""
     import app as appmod  # noqa: F401  (import runs the init() calls)
-    import town_gazette, town_saves, town_watchdog
+    import town_gazette, town_saves, town_watchdog, town_guilds
     for m, needed in [
         (town_watchdog, ["load_all_profiles", "profile_path_for", "safe_slug",
                           "_town_bot_pids", "_throne_check", "THRONEBLOCK",
@@ -80,6 +83,7 @@ def test_init_contract():
                          "KOKORO_URL", "KOKORO_VOICE", "COUNCIL_NAMES",
                          "load_all_profiles", "profile_path_for"]),
         (town_saves, ["_guard_throne", "bot_manager", "_sh", "restart_bots"]),
+        (town_guilds, ["LOG_PATH", "_honour", "_chronicle"]),
     ]:
         missing = [n for n in needed if not hasattr(m, n)]
         assert not missing, f"{m.__name__}: init() did not bind {missing}"
@@ -88,9 +92,10 @@ def test_init_contract():
 def test_modules_importable_and_wired():
     """Each split module exposes a router; app.py mounted all three."""
     import app as appmod
-    import town_gazette, town_saves, town_watchdog
+    import town_gazette, town_saves, town_watchdog, town_guilds
     for m in (town_gazette, town_saves, town_watchdog):
         assert m.router is not None
     routes = _all_paths(appmod)
     assert "/api/watchdog" in routes and "/api/news/publish" in routes
     assert "/api/saves/{fname}/restore" in routes
+    assert "/api/blueprints/active" in routes  # rev 25: Mira's polling path

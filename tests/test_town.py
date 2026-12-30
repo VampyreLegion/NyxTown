@@ -199,3 +199,61 @@ def test_constitution_summary_falls_back_to_seeded_default():
         assert "7 articles in force" in s
     finally:
         tf.CONSTITUTION_FILE = orig
+
+
+# ── rev 25: guild registry — seed, craft detection, summary ──────────────────
+def test_guilds_seed_detect_summary(tmp_path, monkeypatch):
+    import town_guilds as tgl
+    monkeypatch.setattr(tgl, "GUILDS_FILE", tmp_path / "guilds.json")
+    monkeypatch.setattr(tgl, "BLUEPRINTS_FILE", tmp_path / "blueprints.json")
+    log = tmp_path / "bots.log"
+    log.write_text(
+        "Mira full response to system: \"I'll use newAction.\"\n"
+        "  prompt: 'build a wall of cobblestone around the plaza'\n"
+        "Elena full response to system: \"farming time.\"\n"
+        "  prompt: 'till the dirt into farmland and plant wheat seeds'\n")
+    monkeypatch.setattr(tgl, "LOG_PATH", log)
+
+    guilds = tgl.load_guilds()
+    assert guilds[0]["id"] == "architects-guild"
+    assert tgl.load_guilds() == guilds  # the seed is idempotent
+
+    work = tgl.newaction_work()
+    assert set(work) == {"Mira", "Elena"}
+    # Mira already chairs (excluded from detected); Elena's farming does not
+    # touch the Architect's domain:
+    assert tgl.detect_members(guilds[0], work) == []
+    # but a hauler working the guild's materials is detected as apprentice:
+    work2 = dict(work)
+    work2["Rowan"] = ["haul planks and cobblestone for the build"]
+    assert "Rowan" in tgl.detect_members(guilds[0], work2)
+
+    s = tgl.guild_summary()
+    assert s.startswith("GUILDS:")
+    assert "Architect" in s and "Town Center" in s  # the seed blueprint rides too
+
+
+# ── rev 25: blueprint completion rings the bells once ────────────────────────
+def test_blueprint_status_done_fires_hooks(monkeypatch, tmp_path):
+    import town_guilds as tgl
+    monkeypatch.setattr(tgl, "BLUEPRINTS_FILE", tmp_path / "blueprints.json")
+    honours: list = []
+    chron: list = []
+    monkeypatch.setattr(tgl, "_honour",
+                        lambda text, subtitle="": honours.append(text))
+    monkeypatch.setattr(tgl, "_chronicle",
+                        lambda title, body, category="milestone", author="Corvus":
+                        chron.append(title))
+    tgl.load_blueprints()  # seeds the Town Center
+
+    res = tgl.set_blueprint_status("town-center",
+                                   tgl.StatusIn(status="done", progress=100))
+    assert res["status"] == "done" and res["progress"] == 100
+    assert honours and "Town Center" in honours[0]
+    assert chron and "Town Center" in chron[0]
+    bps = tgl.load_blueprints()
+    assert bps[0]["status"] == "done"
+
+    # done twice must not double-honour
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="done"))
+    assert len(honours) == 1

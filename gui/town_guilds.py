@@ -1,0 +1,372 @@
+"""Nyx Town — Guilds & Blueprints (rev 25, roadmap feature 9).
+
+The town's culture layer:
+
+* **Guild registry** — a guild is a charter + a chair + members. Villagers
+  "join" by charter, or by their craft: any newAction work matching the
+  guild's domain (parsed from bots.log with the same "<Name> full response
+  to system:" attribution the relationship graph uses) counts as
+  apprenticeship. Mira chairs the Architect's Guild.
+* **Blueprints** — parkershamblin block-diff targets. Mira posts the Town
+  Center (from Legion's seed story), polls GET /api/blueprints/active via a
+  newAction skill, computes the scanBlocks diff, and places until the build
+  converges. Completion rings the town's honours bells.
+
+Dependencies are injected by app.py via init() (town_features.configure
+pattern); state lives under DATA_DIR like every other town store. Nothing
+here imports app.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+import town_features as tf
+
+router = APIRouter()
+
+# ── injected by app.py at mount time ─────────────────────────────────────────
+LOG_PATH: Path | None = None
+_honour: Callable[..., Any] | None = None
+_chronicle: Callable[..., Any] | None = None
+_write_lock = threading.Lock()  # guild/blueprint read-modify-write cycles
+
+
+def init(log_path: Path | None = None,
+         honour: Callable[..., Any] | None = None,
+         chronicle: Callable[..., Any] | None = None) -> None:
+    """Bind app-owned helpers (bots.log path, honours bells, chronicle)."""
+    global LOG_PATH, _honour, _chronicle
+    LOG_PATH = log_path
+    _honour = honour
+    _chronicle = chronicle
+
+
+GUILDS_FILE = tf.DATA_DIR / "guilds.json"
+BLUEPRINTS_FILE = tf.DATA_DIR / "blueprints.json"
+
+# ── seeds (written on first read, like the constitution) ─────────────────────
+
+def _default_guilds() -> list[dict[str, Any]]:
+    return [{
+        "id": "architects-guild",
+        "name": "The Architect's Guild",
+        "charter": ("We draft and raise the town's buildings. A blueprint is law "
+                    "within the guild: whoever signs it owes the town its completion."),
+        "chair": "Mira",
+        "members": ["Mira"],
+        # "craft" was in the first cut but matched everyone's tool-making —
+        # dropped so the domain signals BUILDING work, not generic crafting.
+        "domain": ["build", "construct", "wall", "roof", "floor", "stairs",
+                   "planks", "cobblestone", "tower", "bridge"],
+        "founded": date.today().isoformat(),
+    }]
+
+
+def _default_blueprints() -> list[dict[str, Any]]:
+    return [{
+        "id": "town-center",
+        "name": "The Town Center",
+        "author": "Mira",
+        "guild": "architects-guild",
+        "seed_story": "we need to build a town center — Legion's seed, 2026-12-30",
+        # Anchor near the Grand Viewing Hall; the foreman converges to terrain.
+        "target": {"x": 12, "y": 64, "z": -24},
+        "size": {"x": 15, "y": 12, "z": 15},
+        "blocks": {"oak_planks": 160, "cobblestone": 96, "oak_log": 48,
+                   "glass_pane": 32, "stone_brick_stairs": 24},
+        "status": "active",
+        "assigned": ["Mira", "Rowan"],
+        "progress": 0,
+        "created": date.today().isoformat(),
+        "updated": date.today().isoformat(),
+    }]
+
+
+def load_guilds() -> list[dict[str, Any]]:
+    data = tf._read_json(GUILDS_FILE, None)
+    if data is None:
+        data = _default_guilds()
+        tf._write_json(GUILDS_FILE, data)
+    return data
+
+
+def load_blueprints() -> list[dict[str, Any]]:
+    data = tf._read_json(BLUEPRINTS_FILE, None)
+    if data is None:
+        data = _default_blueprints()
+        tf._write_json(BLUEPRINTS_FILE, data)
+    return data
+
+
+# ── membership: charter + craft ───────────────────────────────────────────────
+
+_RESP_HDR = re.compile(r"(?m)^(\w+) full response to system:")
+_PROMPT_JSON = re.compile(r'"prompt":\s*"((?:[^"\\]|\\.)*)"')
+_PROMPT_PY = re.compile(r"prompt:\s*'((?:[^'\\]|\\.)*)'")
+
+
+def newaction_work(log_path: Path | None = None) -> dict[str, list[str]]:
+    """{bot: [newAction prompts]} from bots.log. A bot's block runs from its
+    '<Name> full response to system:' header to the next bot's header; both
+    prompt renderings (JSON echo and command echo) are harvested."""
+    path = Path(log_path or LOG_PATH or "")
+    work: dict[str, list[str]] = {}
+    if not str(path) or not path.is_file():  # unbound/missing/dir-safe
+        return work
+    text = path.read_text(errors="replace")
+    hits = list(_RESP_HDR.finditer(text))
+    for i, m in enumerate(hits):
+        end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
+        block = text[m.end():end]
+        name = m.group(1)
+        prompts = _PROMPT_JSON.findall(block) + _PROMPT_PY.findall(block)
+        if prompts:
+            work.setdefault(name, []).extend(prompts)
+    return work
+
+
+def detect_members(guild: dict[str, Any],
+                   work: dict[str, list[str]]) -> list[str]:
+    """A villager joins by craft: any newAction prompt touching the guild's
+    domain counts as apprenticeship work (case-insensitive substring)."""
+    domain = [str(d).lower() for d in guild.get("domain", [])]
+    if not domain:
+        return []
+    out: list[str] = []
+    for name, prompts in work.items():
+        if name in guild.get("members", []):
+            continue
+        blob = " ".join(prompts).lower()
+        if any(d in blob for d in domain):
+            out.append(name)
+    return out
+
+
+def skill_counts() -> dict[str, int]:
+    """How many skills each villager holds in bots/<Name>/action-code/."""
+    counts: dict[str, int] = {}
+    if tf.BOTS_DIR.exists():
+        for bot_dir in sorted(tf.BOTS_DIR.iterdir()):
+            ac = bot_dir / "action-code"
+            if ac.is_dir():
+                n = len(list(ac.glob("*.js")))
+                if n:
+                    counts[bot_dir.name] = n
+    return counts
+
+
+def guilds_payload() -> dict[str, Any]:
+    work = newaction_work()
+    guilds = []
+    for g in load_guilds():
+        detected = detect_members(g, work)
+        guilds.append({**g,
+                       "members_charter": list(g.get("members", [])),
+                       "members_detected": detected,
+                       "members_all": sorted(set(g.get("members", [])) | set(detected))})
+    return {"guilds": guilds, "skill_libraries": skill_counts()}
+
+
+def guild_summary() -> str:
+    """One line for the Corvus agenda / TOWN BRIEF (rev 25)."""
+    try:
+        p = guilds_payload()
+        bps = load_blueprints()
+    except Exception:
+        return ""
+    parts = []
+    for g in p["guilds"]:
+        n = len(g["members_all"])
+        parts.append(f"{g['name']} (chair {g.get('chair', '?')}, "
+                     f"{n} member{'s' if n != 1 else ''})")
+    active = [b for b in bps if b.get("status") in ("active", "building")]
+    if active:
+        parts.append("blueprints: " + ", ".join(
+            f"{b['name']} ({b.get('status')})" for b in active[:3]))
+    if not parts:
+        return ""
+    return "GUILDS: " + "; ".join(parts) + "."
+
+
+# ── payloads ──────────────────────────────────────────────────────────────────
+
+class GuildIn(BaseModel):
+    name: str
+    charter: str = ""
+    chair: str = "Corvus"
+    domain: list[str] = []
+
+
+class JoinIn(BaseModel):
+    villager: str
+
+
+class BlueprintIn(BaseModel):
+    name: str
+    author: str = "Mira"
+    guild: str = ""
+    target: dict[str, int] = {"x": 0, "y": 64, "z": 0}
+    size: dict[str, int] = {"x": 15, "y": 12, "z": 15}
+    blocks: dict[str, int] = {}
+    assigned: list[str] = []
+
+
+class StatusIn(BaseModel):
+    status: str  # active | building | done | cancelled
+    progress: int | None = None
+    note: str = ""
+
+
+# ── guild routes ──────────────────────────────────────────────────────────────
+
+@router.get("/api/guilds")
+def get_guilds() -> dict[str, Any]:
+    return guilds_payload()
+
+
+@router.post("/api/guilds")
+def found_guild(g: GuildIn) -> dict[str, Any]:
+    if not g.name.strip():
+        raise HTTPException(400, "a guild needs a name")
+    with _write_lock:
+        guilds = load_guilds()
+        gid = tf._safe_id(g.name)
+        if any(x["id"] == gid for x in guilds):
+            raise HTTPException(409, f"a guild named '{g.name}' already stands")
+        guilds.append({
+            "id": gid,
+            "name": g.name.strip(),
+            "charter": g.charter.strip(),
+            "chair": g.chair.strip() or "Corvus",
+            "members": [g.chair.strip()] if g.chair.strip() else [],
+            "domain": [str(d).strip().lower() for d in g.domain if str(d).strip()],
+            "founded": date.today().isoformat(),
+        })
+        tf._write_json(GUILDS_FILE, guilds)
+        if _chronicle:
+            try:
+                _chronicle(f"the {g.name.strip()} is founded",
+                           g.charter.strip() or "—",
+                           category="guild", author=g.chair.strip() or "Corvus")
+            except Exception:
+                pass
+    return {"founded": gid, "guilds": len(guilds)}
+
+
+@router.post("/api/guilds/{gid}/join")
+def join_guild(gid: str, j: JoinIn) -> dict[str, Any]:
+    with _write_lock:
+        guilds = load_guilds()
+        g = next((x for x in guilds if x["id"] == gid), None)
+        if g is None:
+            raise HTTPException(404, "no such guild")
+        v = j.villager.strip()
+        if not v:
+            raise HTTPException(400, "who joins?")
+        if v not in g.setdefault("members", []):
+            g["members"].append(v)
+            tf._write_json(GUILDS_FILE, guilds)
+        return {"guild": gid, "members": g["members"]}
+
+
+# ── blueprint routes ──────────────────────────────────────────────────────────
+
+@router.get("/api/blueprints")
+def list_blueprints() -> dict[str, Any]:
+    bps = load_blueprints()
+    return {"blueprints": bps,
+            "active_count": sum(1 for b in bps
+                                if b.get("status") in ("active", "building"))}
+
+
+@router.get("/api/blueprints/active")
+def active_blueprints() -> dict[str, Any]:
+    """Mira's polling endpoint (roadmap feature 9): what needs building now."""
+    bps = [b for b in load_blueprints()
+           if b.get("status") in ("active", "building")]
+    return {"blueprints": bps}
+
+
+@router.post("/api/blueprints")
+def post_blueprint(bp: BlueprintIn) -> dict[str, Any]:
+    if not bp.name.strip():
+        raise HTTPException(400, "a blueprint needs a name")
+    for axis in ("x", "y", "z"):
+        if axis not in bp.target:
+            raise HTTPException(400, f"target needs an {axis} coordinate")
+    bad = [k for k, v in bp.blocks.items() if not str(v).isdigit() or int(v) <= 0]
+    if bad:
+        raise HTTPException(400, f"block counts must be positive numbers: {bad}")
+    with _write_lock:
+        bps = load_blueprints()
+        bid = tf._safe_id(bp.name)
+        if any(x["id"] == bid for x in bps):
+            raise HTTPException(409, f"a blueprint named '{bp.name}' is already on file")
+        bps.append({
+            "id": bid,
+            "name": bp.name.strip(),
+            "author": bp.author.strip() or "Mira",
+            "guild": bp.guild.strip(),
+            "seed_story": "",
+            "target": {k: int(v) for k, v in bp.target.items()},
+            "size": {k: int(v) for k, v in bp.size.items()},
+            "blocks": {str(k): int(v) for k, v in bp.blocks.items()},
+            "status": "active",
+            "assigned": [a.strip() for a in bp.assigned if a.strip()],
+            "progress": 0,
+            "created": date.today().isoformat(),
+            "updated": date.today().isoformat(),
+        })
+        tf._write_json(BLUEPRINTS_FILE, bps)
+        if _chronicle:
+            try:
+                _chronicle(f"blueprint posted: {bp.name.strip()}",
+                           f"{len(bp.blocks)} block kinds drafted by {bp.author.strip() or 'Mira'}",
+                           category="build", author=bp.author.strip() or "Mira")
+            except Exception:
+                pass
+    return {"posted": bid, "blueprints": len(bps)}
+
+
+@router.post("/api/blueprints/{bid}/status")
+def set_blueprint_status(bid: str, s: StatusIn) -> dict[str, Any]:
+    if s.status not in ("active", "building", "done", "cancelled"):
+        raise HTTPException(400, "status must be active/building/done/cancelled")
+    with _write_lock:
+        bps = load_blueprints()
+        bp = next((x for x in bps if x["id"] == bid), None)
+        if bp is None:
+            raise HTTPException(404, "no such blueprint")
+        old = bp.get("status")
+        bp["status"] = s.status
+        bp["updated"] = date.today().isoformat()
+        if s.progress is not None:
+            bp["progress"] = max(0, min(100, s.progress))
+        if s.note.strip():
+            bp["note"] = s.note.strip()
+        tf._write_json(BLUEPRINTS_FILE, bps)
+        if s.status == "done" and old != "done":
+            crew = ", ".join(bp.get("assigned") or []) or bp.get("author", "?")
+            if _honour:
+                try:
+                    _honour(f"Blueprint complete: {bp['name']}",
+                            f"\u2014 raised by {crew} \u2014")
+                except Exception:
+                    pass
+            if _chronicle:
+                try:
+                    _chronicle(f"the {bp['name']} is complete",
+                               s.note.strip() or
+                               "the blueprint converged; the town has its building.",
+                               category="build", author=bp.get("author", "Mira"))
+                except Exception:
+                    pass
+    return {"blueprint": bid, "status": s.status,
+            "progress": bp.get("progress", 0)}

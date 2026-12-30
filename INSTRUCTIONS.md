@@ -51,6 +51,7 @@ mindcraft dir, so this layout matters):
 ```bash
 cp <repo>/town/settings.js      ~/mindcraft/settings.js
 cp <repo>/town/profiles/*.json  ~/mindcraft/town_profiles/
+cp <repo>/town/action-code/*.js ~/mindcraft/bots/Mira/action-code/   # rev 25 foreman skill
 ```
 
 ### 3. Paper server + Dynmap
@@ -71,6 +72,7 @@ cp <repo>/gui/town_features.py ~/nyx-mc-gui/town_features.py
 cp <repo>/gui/town_gazette.py   ~/nyx-mc-gui/town_gazette.py    # rev 24 split
 cp <repo>/gui/town_saves.py     ~/nyx-mc-gui/town_saves.py      # rev 24 split
 cp <repo>/gui/town_watchdog.py  ~/nyx-mc-gui/town_watchdog.py   # rev 24 split
+cp <repo>/gui/town_guilds.py    ~/nyx-mc-gui/town_guilds.py     # rev 25 guilds & blueprints
 cp <repo>/gui/static/features.js ~/nyx-mc-gui/static/features.js
 cp <repo>/gui/static/index.html  ~/nyx-mc-gui/static/index.html   # rev 23c split: app.py reads it at import
 cp <repo>/gui/requirements.txt ~/nyx-mc-gui/
