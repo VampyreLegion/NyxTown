@@ -1,6 +1,6 @@
 # NyxTown
 
-**An autonomous LLM village on Minecraft — rev 3 (2026-12-30)**
+**An autonomous LLM village on Minecraft — rev 4 (2026-12-30)**
 
 Nyx Town is a Minecraft world (Paper 1.21.1) inhabited by five LLM villagers who
 think, talk, build, govern, and read the news on their own. It runs on **Nyx**,
@@ -90,13 +90,14 @@ workers.
 ## Repo layout
 
 ```
-gui/app.py                  # the control GUI (FastAPI, rev 13)
+gui/app.py                  # the control GUI (FastAPI, rev 14)
+gui/requirements.txt        # Python deps for the control GUI
 gui/news/seeds.json         # user-seeded Gazette stories
 town/settings.js            # mindcraft game config (profiles, init_message, Gazette)
 town/profiles/*.json        # the five villager personas
 server/server.properties    # Paper 1.21.1 server config
 systemd/*.service           # mc-town-server + nyx-mc-gui units
-systemd/ollama/*.conf       # Ollama drop-ins (keep-alive, context, slots, bind)
+systemd/ollama/override.conf # the Ollama tuning drop-in (single source of truth)
 ```
 
 No passwords or keys are hardcoded anywhere — the server runs in offline mode

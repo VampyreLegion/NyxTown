@@ -1,6 +1,6 @@
 # NyxTown — Instructions
 
-**How to run the game and the interface — rev 2 (2026-12-30)**
+**How to run the game and the interface — rev 3 (2026-12-30)**
 
 ## What you need
 
@@ -8,7 +8,8 @@
 - **Java 21** — for the Paper server.
 - **Node.js** — for mindcraft (the villager engine).
 - **Ollama** — model serving.
-- **Python 3** + `fastapi` + `uvicorn` — for the control GUI.
+- **Python 3** + the GUI requirements in `gui/requirements.txt` (`fastapi`,
+  `uvicorn`, `httpx`, `pydantic`) — for the control GUI.
 - A **Minecraft client** — the Steam Deck joins as a player.
 
 ## One-time setup
@@ -21,18 +22,21 @@ ollama pull gemma4:26b
 ollama pull nomic-embed-text
 ```
 
-Install the drop-ins from `systemd/ollama/` into
-`/etc/systemd/system/ollama.service.d/`, then:
+Install the single drop-in `systemd/ollama/override.conf` into
+`/etc/systemd/system/ollama.service.d/` — it is the complete tuning. If an older
+copy left `bind-all.conf`, `keep-alive.conf`, or `slots.conf` behind, remove them
+(override.conf already defines everything they did), then:
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 ```
 
-These set `KEEP_ALIVE=-1` (models stay resident), `MAX_LOADED_MODELS=3` (the two
-LLMs + the embedder resident together), `NUM_PARALLEL=2` (two concurrent villager
-requests per model without blowing up the KV cache), flash attention +
-`KV_CACHE_TYPE=q8_0` (halves KV memory), `CONTEXT_LENGTH` (8192 in town mode /
-32768 normal), and bind Ollama to `0.0.0.0:11434`.
+`override.conf` sets `KEEP_ALIVE=-1` (models stay resident),
+`MAX_LOADED_MODELS=3` (the two LLMs + the embedder resident together),
+`NUM_PARALLEL=2` (two concurrent villager requests per model without blowing up
+the KV cache), flash attention + `KV_CACHE_TYPE=q8_0` (halves KV memory),
+`CONTEXT_LENGTH` (8192 in town mode / 32768 normal), and binds Ollama to
+`0.0.0.0:11434`.
 
 ### 2. mindcraft (the villager engine)
 
@@ -59,9 +63,10 @@ Download **Paper 1.21.1** into `~/minecraft-town/server/paper.jar`, and the
 
 ```bash
 mkdir -p ~/nyx-mc-gui/news
-cp <repo>/gui/app.py         ~/nyx-mc-gui/app.py
+cp <repo>/gui/app.py          ~/nyx-mc-gui/app.py
+cp <repo>/gui/requirements.txt ~/nyx-mc-gui/
 cp <repo>/gui/news/seeds.json ~/nyx-mc-gui/news/
-pip install fastapi uvicorn --break-system-packages
+pip install -r <repo>/gui/requirements.txt --break-system-packages
 ```
 
 ### 5. systemd units

@@ -8,7 +8,7 @@ Wants=network-online.target
 User=legion
 WorkingDirectory=/home/legion/nyx-mc-gui
 Environment=MC_TOWN_GUI_PORT=8091
-Environment=OLLAMA_MAX_LOADED_MODELS=4
+Environment=OLLAMA_MAX_LOADED_MODELS=3
 Environment=MINDSERVER_HOST=0.0.0.0
 # Bots (node main.js) are children of this GUI but must SURVIVE GUI restarts:
 # KillMode=process signals only the python main, never the node cgroup.
