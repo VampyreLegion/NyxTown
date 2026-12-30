@@ -355,6 +355,26 @@ def post_blueprint(bp: BlueprintIn) -> dict[str, Any]:
     return {"posted": bid, "blueprints": len(bps)}
 
 
+def _complete_blueprint(bp: dict[str, Any], note: str = "") -> None:
+    """rev 27: the completion honours — ONE entry (chronicle=False on the
+    honour, matching close_vote). Shared by set_blueprint_status and the
+    foreman's report endpoint so the loop rings the bells itself."""
+    crew = ", ".join(bp.get("assigned") or []) or bp.get("author", "?")
+    if _honour:
+        try:
+            _honour(f"Blueprint complete: {bp['name']}",
+                    f"\u2014 raised by {crew} \u2014", chronicle=False)
+        except Exception:
+            pass
+    if _chronicle:
+        try:
+            _chronicle(f"the {bp['name']} is complete",
+                       note.strip() or "the blueprint converged; the town has its building.",
+                       category="build", author=bp.get("author", "Mira"))
+        except Exception:
+            pass
+
+
 @router.post("/api/blueprints/{bid}/status")
 def set_blueprint_status(bid: str, s: StatusIn) -> dict[str, Any]:
     if s.status not in ("active", "building", "done", "cancelled"):
@@ -373,24 +393,53 @@ def set_blueprint_status(bid: str, s: StatusIn) -> dict[str, Any]:
             bp["note"] = s.note.strip()
         tf._write_json(BLUEPRINTS_FILE, bps)
         if s.status == "done" and old != "done":
-            crew = ", ".join(bp.get("assigned") or []) or bp.get("author", "?")
-            if _honour:
-                try:
-                    # rev 26b: chronicle=False — honour's own default would
-                    # write a SECOND entry; the one below is THE entry
-                    # (matches close_vote's pattern).
-                    _honour(f"Blueprint complete: {bp['name']}",
-                            f"\u2014 raised by {crew} \u2014",
-                            chronicle=False)
-                except Exception:
-                    pass
-            if _chronicle:
-                try:
-                    _chronicle(f"the {bp['name']} is complete",
-                               s.note.strip() or
-                               "the blueprint converged; the town has its building.",
-                               category="build", author=bp.get("author", "Mira"))
-                except Exception:
-                    pass
+            _complete_blueprint(bp, s.note)
     return {"blueprint": bid, "status": s.status,
             "progress": bp.get("progress", 0)}
+
+
+class ReportIn(BaseModel):
+    """rev 27: the foreman's closed loop — blocks she still sees on site."""
+    reporter: str = "foreman"
+    remaining: dict[str, int]
+    note: str = ""
+
+
+@router.post("/api/blueprints/{bid}/report")
+def report_blueprint(bid: str, r: ReportIn) -> dict[str, Any]:
+    """rev 27: Mira posts the remaining block counts; the progress bar moves
+    with the site and the honours ring themselves when the diff hits zero.
+    Progress is MONOTONIC — a scan with unloaded chunks never regresses it.
+    An empty remaining means the site is clear."""
+    with _write_lock:
+        bps = load_blueprints()
+        bp = next((x for x in bps if x["id"] == bid), None)
+        if bp is None:
+            raise HTTPException(404, "no such blueprint")
+        if bp.get("status") == "done":
+            return {"blueprint": bid, "progress": bp.get("progress", 0),
+                    "status": "done", "left": 0, "note": "already complete"}
+        required = {str(k): int(v) for k, v in (bp.get("blocks") or {}).items()}
+        total_req = sum(required.values())
+        remaining = {str(k): max(0, int(v)) for k, v in r.remaining.items()}
+        placed_total = sum(max(0, required.get(m, 0) - remaining.get(m, 0))
+                           for m in required)
+        progress = round(100 * placed_total / total_req) if total_req else 0
+        bp["progress"] = max(int(bp.get("progress", 0)), progress)
+        bp["last_report"] = {"at": date.today().isoformat(),
+                             "reporter": (r.reporter or "foreman").strip()[:32],
+                             "remaining": remaining,
+                             "note": r.note.strip()[:300]}
+        bp["updated"] = date.today().isoformat()
+        left = sum(remaining.get(m, 0) for m in required)
+        # rev 27 review: the done status must be set BEFORE the write (the
+        # first cut wrote "active", so the next report re-completed and the
+        # honours rang twice) — and fired only on the transition.
+        newly_done = (left <= 0 and total_req > 0 and bp.get("status") != "done")
+        if newly_done:
+            bp["status"] = "done"
+        tf._write_json(BLUEPRINTS_FILE, bps)
+        if newly_done:
+            _complete_blueprint(bp, r.note)
+        return {"blueprint": bid, "progress": bp.get("progress", 0),
+                "status": bp.get("status"), "left": left}

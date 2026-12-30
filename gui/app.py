@@ -241,6 +241,47 @@ def set_surveyor(enabled: bool) -> None:
         pass
 
 
+# rev 27: the LIVE serving pack — Pack Control may have switched while we
+# slept. Cached 10 minutes; BASALT_MODEL (env) is the floor when Basalt is down.
+_BASALT_CACHE: dict[str, Any] = {"at": 0.0, "model": None}
+
+
+async def resolve_basalt_model() -> str:
+    def _fetch() -> str | None:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(BASALT_URL + "/models", timeout=3) as resp:
+                data = json.loads(resp.read())
+            return str(data["data"][0]["id"])
+        except Exception:
+            return None
+    now = time.time()
+    if _BASALT_CACHE["model"] and now - _BASALT_CACHE["at"] < 600:
+        return str(_BASALT_CACHE["model"])
+    model = await asyncio.to_thread(_fetch)
+    if model:
+        _BASALT_CACHE.update(at=now, model=model)
+        return model
+    return BASALT_MODEL
+
+
+async def pin_surveyor_model() -> str:
+    """rev 27: write the live pack into her profile before she spawns — no
+    manual re-pinning when the pack changes (the skill's old ritual)."""
+    model = await resolve_basalt_model()
+    try:
+        p = PROFILES_DIR / "nyx.json"
+        d = json.loads(p.read_text(encoding="utf-8"))
+        m = d.setdefault("model", {})
+        if m.get("model") != model or m.get("url") != BASALT_URL:
+            m["model"] = model
+            m["url"] = BASALT_URL
+            p.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    return model
+
+
 def surveyor_apply(slugs: list[str], enabled: bool) -> list[str]:
     """rev 26: pure inclusion logic — woken, the Surveyor joins the re-seat;
     resting, she is removed even if settings.js still lists her."""
@@ -946,7 +987,8 @@ async def get_surveyor() -> dict[str, Any]:
         # memory folder — that survives parking and read as "walking" forever.
         "spawned": "nyx" in read_settings_profiles(),
         "bots_running": pid is not None,
-        "model": BASALT_MODEL,
+        "model": await resolve_basalt_model(),  # rev 27: the LIVE pack
+        "pinned": BASALT_MODEL,                  # the env floor
         "url": BASALT_URL,
         "note": ("the Surveyor walks the square on Basalt's own mind — a "
                  "deliberate luxury, not the default"),
@@ -960,6 +1002,8 @@ async def toggle_surveyor(payload: SurveyorIn) -> dict[str, Any]:
     pid = await asyncio.to_thread(bot_manager.pid)
     if payload.enabled and pid is not None:
         await _guard_throne()
+    if payload.enabled:
+        await pin_surveyor_model()  # rev 27: the live pack, not a pinned name
     set_surveyor(payload.enabled)
     result = None
     if pid is not None:  # she arrives / steps out at once (re-guards, no-op)
@@ -1030,6 +1074,8 @@ async def restart_bots(payload: RestartPayload | None = None) -> dict[str, Any]:
         slugs = surveyor_apply(slugs, surveyor_enabled())
     else:
         slugs = [s for s in slugs if s != "nyx"]
+    if "nyx" in slugs:
+        await pin_surveyor_model()  # rev 27: live pack written before she spawns
     write_settings_profiles(slugs)
     paths = [profile_path_for(s) for s in slugs]
     # rev 14: free the standbys' memory + settle Ollama BEFORE the bots spawn, so a

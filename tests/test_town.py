@@ -262,6 +262,41 @@ def test_blueprint_status_done_fires_hooks(monkeypatch, tmp_path):
     assert len(honours) == 1
 
 
+# ── rev 27: the closed-loop blueprint report ─────────────────────────────────
+def test_blueprint_report_closes_the_loop(monkeypatch, tmp_path):
+    import town_guilds as tgl
+    monkeypatch.setattr(tgl, "BLUEPRINTS_FILE", tmp_path / "blueprints.json")
+    honours: list = []
+    monkeypatch.setattr(tgl, "_honour",
+                        lambda text, subtitle="", **kw: honours.append(text))
+    monkeypatch.setattr(tgl, "_chronicle",
+                        lambda title, body, **kw: None)
+    tgl.load_blueprints()  # seeds Town Center: 360 required blocks
+
+    # a partial report moves the bar (180 of 360 placed = 50%)
+    res = tgl.report_blueprint("town-center", tgl.ReportIn(
+        reporter="Mira",
+        remaining={"oak_planks": 80, "cobblestone": 48, "oak_log": 24,
+                   "glass_pane": 16, "stone_brick_stairs": 12}))
+    assert res["progress"] == 50 and res["status"] == "active"
+
+    # a worse scan never regresses the bar (monotonic progress)
+    res2 = tgl.report_blueprint("town-center", tgl.ReportIn(
+        remaining={"oak_planks": 160, "cobblestone": 96, "oak_log": 48,
+                   "glass_pane": 32, "stone_brick_stairs": 24}))
+    assert res2["progress"] == 50
+
+    # the diff hits zero -> the honours ring themselves
+    res3 = tgl.report_blueprint("town-center", tgl.ReportIn(
+        reporter="Mira", remaining={}, note="converged"))
+    assert res3["status"] == "done" and res3["left"] == 0
+    assert len(honours) == 1
+
+    # reporting a done blueprint is a no-op
+    res4 = tgl.report_blueprint("town-center", tgl.ReportIn(remaining={}))
+    assert res4["status"] == "done" and len(honours) == 1
+
+
 # ── rev 26: the Surveyor — profile, toggle, inclusion logic ──────────────────
 def test_surveyor_profile_toggle_and_apply(tmp_path, monkeypatch):
     import app as appmod

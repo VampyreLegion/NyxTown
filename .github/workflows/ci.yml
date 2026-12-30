@@ -1,0 +1,56 @@
+# rev 27: the checks Nyx runs by hand on every rev, automated.
+# py_compile -W error, node --check (incl. index.html's inline <script>),
+# JSON parse, and the test suite — green/red on every push.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # The GUI is FastAPI + httpx; the tests call modules directly (no server).
+      - name: Install deps
+        run: pip install fastapi httpx pytest
+
+      - name: py_compile -W error
+        run: python -W error -m py_compile gui/*.py tests/*.py
+
+      - name: node --check
+        run: |
+          node --check gui/static/features.js
+          node --check town/settings.js
+          node --check town/action-code/blueprint-foreman.js
+          python - <<'EOF'
+          import re, pathlib
+          html = pathlib.Path("gui/static/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r'<script(?![^>]*src)[^>]*>(.*?)</script>', html, re.S)
+          pathlib.Path("/tmp/inline.js").write_text("\n;\n".join(scripts), encoding="utf-8")
+          EOF
+          node --check /tmp/inline.js
+
+      - name: JSON parses
+        run: |
+          python - <<'EOF'
+          import json, pathlib
+          for p in sorted(pathlib.Path(".").rglob("*.json")):
+              if ".git" in p.parts:
+                  continue
+              json.loads(p.read_text(encoding="utf-8"))
+          print("all JSON parses")
+          EOF
+
+      - name: pytest
+        run: python -m pytest tests/ -q
