@@ -157,7 +157,7 @@
             <div class="row-2" style="margin-top:6px;">
               <div class="field"><label>Record a contact</label>
                 <select id="afA" style="margin-bottom:4px;">${(rel.affinity ? Object.keys(rel.affinity) : []).map((n) => `<option>${safeEsc(n)}</option>`).join("")}</select>
-                <select id="afB">${(rel.affinity ? Object.keys(rel.affinity) : []).map((n) => `<option>${safeEsc(n)}</option>`).join("")}</select>
+                <select id="afB">${(rel.affinity ? Object.keys(rel.affinity) : []).map((n, i) => `<option${i === 1 ? " selected" : ""}>${safeEsc(n)}</option>`).join("")}</select>
               </div>
               <div class="field"><label>Warmth (−20…20)</label><input id="afDelta" type="number" min="-20" max="20" value="5" />
                 <input id="afNote" placeholder="a shared build, a gift…" style="margin-top:4px;" /></div>

@@ -422,13 +422,18 @@ def post_mail(payload: "MailCreate") -> dict[str, Any]:
         if len(items) > 100:
             answered = [m for m in items if m.get("answered")]
             unanswered = [m for m in items if not m.get("answered")]
-            # Keep the newest (100 - len(unanswered)) answered letters; the
-            # oldest answered ones are what get trimmed. When unanswered
-            # alone fills the box, every answered letter goes.
+            # rev 33: the invariant is UNANSWERED-ALWAYS-KEPT — the box is a
+            # to-do list, and a petition nobody has answered must survive any
+            # flood. Answered letters fill the remaining room, newest-first
+            # (items is newest-first after the sort above), and are trimmed
+            # oldest-first when they overflow. When unanswered alone exceeds
+            # the box, the OLDEST unanswered go too — but only after every
+            # answered letter has been sacrificed.
             room = max(0, 100 - len(unanswered))
-            items = answered[len(answered) - room:] + unanswered
-            if len(items) > 100:  # unanswered alone overflowed the box
-                items = items[-100:]
+            keep = answered[:room] + unanswered[:100 - room]
+            items = keep
+        # _load_mail sorts newest-first on read, so the persisted file is
+        # kept newest-first here too — one order, everywhere.
         _write_json(MAIL_FILE, items)
     return item
 
@@ -504,12 +509,16 @@ AFFINITY_DECAY = 0.10  # rev 32: points of warmth lost per untouched day
 
 def _decay_edges(edges: dict[str, Any]) -> bool:
     """rev 32: affinity EVOLVES — an edge not touched for a full day loses
-    AFFINITY_DECAY points per day of silence, floor -100. Returns True when
-    anything actually moved (so the caller can skip a pointless write)."""
+    AFFINITY_DECAY points per day of silence. rev 33: two fixes the review
+    caught — (a) only POSITIVE warmth decays (silence cools a friendship
+    back toward neutral; it never deepens a quarrel), and (b) decay is
+    measured from `decayed_at` when present, so calling sync several times
+    in one day cannot double-decay the same gap. Returns True when anything
+    actually moved (so the caller can skip a pointless write)."""
     now = datetime.now(timezone.utc)
     moved = False
     for edge in edges.values():
-        since = edge.get("updated_at", "")
+        since = edge.get("decayed_at") or edge.get("updated_at", "")
         if not since:
             continue
         try:
@@ -519,11 +528,18 @@ def _decay_edges(edges: dict[str, Any]) -> bool:
         days = (now - last).total_seconds() / 86400.0
         if days < 1.0:
             continue
-        lost = int(min(edge.get("score", 0), days * AFFINITY_DECAY))
+        score = int(edge.get("score", 0))
+        if score <= 0:
+            # rev 33: a neutral or strained bond does not decay on silence —
+            # rev 32's min(score, days*decay) sent negatives straight to 0.
+            edge["decayed_at"] = _now_iso()
+            continue
+        lost = min(score, int(days * AFFINITY_DECAY))
         if lost:
-            edge["score"] = max(-100, int(edge.get("score", 0)) - lost)
+            edge["score"] = score - lost
             edge["mood"] = _mood_label(edge["score"])
             moved = True
+        edge["decayed_at"] = _now_iso()  # rev 33: the decay clock, not updated_at
     return moved
 
 
@@ -1500,9 +1516,13 @@ async def mayor_whisper(payload: MayorMessage) -> dict[str, Any]:
 
 @router.get("/api/mail")
 async def get_mail() -> dict[str, Any]:
-    """rev 29: the mailbox — letters and petitions, answered last."""
+    """rev 29: the mailbox — letters and petitions, newest first.
+    rev 33: items is newest-first on disk (post_mail persists it sorted), so
+    the route slices the HEAD and serves it as-is — the old
+    `reversed(items[-50:])` took the 50 OLDEST and flipped them, showing the
+    stalest letters first."""
     items = _load_mail()
-    return {"mail": list(reversed(items[-50:])), "unread": len(mail_unread()),
+    return {"mail": items[:50], "unread": len(mail_unread()),
             "villagers": _villager_names()}
 
 

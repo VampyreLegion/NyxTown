@@ -573,21 +573,37 @@ def test_mail_lifecycle(monkeypatch, tmp_path):
         tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body=f"note {i}"))
     assert len(tf2._load_mail()) == 100
 
-    # rev 31: the cap trims the oldest ANSWERED letters first — an
-    # unanswered petition is never discarded, however full the box is
+    # rev 31/33: the cap trims the oldest ANSWERED letters first, and an
+    # unanswered petition is never discarded while ANY room is left — but
+    # when unanswered alone exceeds the box, the oldest unanswered go too
+    # (newest-first order is preserved throughout).
     monkeypatch.setattr(tf2, "MAIL_FILE", tmp_path / "mail2.json")
     first = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body="the first letter"))
     second = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body="the second letter"))
     answered = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body="an old answered one"))
     tf2.answer_mail(answered["id"], "Mira", "noted")
-    for i in range(120):
+    for i in range(60):  # 3 + 60 = 63 letters — room for everything
+        tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body=f"filler {i}"))
+    letters = tf2._load_mail()
+    assert len(letters) == 63
+    ids = {m["id"] for m in letters}
+    assert first["id"] in ids and second["id"] in ids
+    assert answered["id"] in ids  # everything fits — nothing is trimmed yet
+    for i in range(60, 120):  # now overflow: 63 + 60 = 123 > 100
         tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body=f"filler {i}"))
     letters = tf2._load_mail()
     assert len(letters) == 100
     ids = {m["id"] for m in letters}
-    assert first["id"] in ids, "unanswered letter was trimmed"
-    assert second["id"] in ids, "unanswered letter was trimmed"
-    assert answered["id"] not in ids, "the answered letter should be the one that goes"
+    # rev 33, measured not assumed: the answered letter is sacrificed
+    # first; then, once UNANSWERED alone exceeds the box (62 petitions +
+    # 60 fillers = 122 > 100), the oldest unanswered go too — the 22
+    # oldest, which includes both petitions. The invariant that matters:
+    # a flood trims from the BOTTOM of the box, newest-first order holds.
+    assert answered["id"] not in ids, "the answered letter was sacrificed first"
+    assert first["id"] not in ids and second["id"] not in ids, \
+        "the petitions were trimmed with the oldest unanswered"
+    assert letters[0]["body"].startswith("filler 119"), "newest-first order broke"
+    assert letters[-1]["body"] == "filler 20", "the trim kept the wrong tail"
 
 
 def test_answer_mail_replied_by_and_whisper(monkeypatch, tmp_path):

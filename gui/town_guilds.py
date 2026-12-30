@@ -190,7 +190,19 @@ def sync_pins() -> dict[str, Any]:
             else:
                 removed.append(pid)
         if added or removed:
-            tf._write_json(PINS_FILE, list(desired.values()))
+            # rev 33: save ONLY the pins whose RCON actually answered — a
+            # failed add stays out of pins.json (retried next tick) and a
+            # failed delete stays in it (the orphan is not forgotten).
+            # The result is current + added - removed: pins that were
+            # already synced and simply STAYED must survive (rev 33 review
+            # caught the first cut rebuilding `landed` from `desired` alone,
+            # which dropped every unchanged pin).
+            landed = dict(current)
+            for pid in set(added):
+                landed[pid] = desired[pid]
+            for pid in set(removed):
+                landed.pop(pid, None)
+            tf._write_json(PINS_FILE, list(landed.values()))
     return {"added": added, "removed": removed, "failed": failed,
             "rcon_synced": rcon_ok, "pins": list(desired.values())}
 
