@@ -74,6 +74,17 @@
 #   daily digest snapshots; optional pure-stdlib RCON (MC_RCON_PASSWORD via
 #   EnvironmentFile) for live /tellraw, /msg, /give + dmarker; TOWN BRIEF spliced
 #   into Corvus's Gazette agenda; Town Operations card in the control GUI.
+# rev 19 (2026-12-30) — the Living Town foundations (Legion's roadmap, feature 0):
+#   throne-awareness — _throne_check() reads Pack Control :8093 and 409s any bot
+#   launch / town-mode entry while a dq6k-class pack is resident (the town's
+#   Ollama brains and the throne CANNOT coexist on 128 GB — Legion's ruling
+#   2026-12-30); new POST /api/server/stop-bots (the button that didn't exist);
+#   Idle Watchdog — every 60s reads bots/*/memory.json self_prompting_state,
+#   RCON-whispers loops stalled >10min, reseats the whole town once/hour when
+#   all loops are stopped AND the town has been silent >20min; /api/watchdog
+#   exposes its state; settings.js load_memory now true (memories + goals
+#   survive respawns); personas' tab-idle line replaced by the three-lives
+#   command-nudge (mindcraft kills a loop after 3 quiet auto-prompts).
 import asyncio
 import bisect
 import json
@@ -107,6 +118,9 @@ MC_LOG = Path(os.getenv("MC_TOWN_LOG", str(Path.home() / "minecraft-town/server/
 BOTS_DIR = MINDCRAFT_DIR / "bots"
 MAX_LOADED_MODELS = int(os.getenv("OLLAMA_MAX_LOADED_MODELS", "3"))
 GUI_PORT = int(os.getenv("MC_TOWN_GUI_PORT", "8091"))
+PACK_CONTROL_URL = os.getenv("PACK_CONTROL_URL", "http://127.0.0.1:8093").rstrip("/")
+# Packs whose resident size leaves no room for the town's Ollama brains (rev 19).
+THRONEBLOCK = {a.strip() for a in os.getenv("TOWN_BLOCKED_PACKS", "dq6k").split(",") if a.strip()}
 
 DEFAULT_MODELS = {
     "qwen": os.getenv("DEFAULT_QWEN_MODEL", "qwen4:latest"),
@@ -317,7 +331,11 @@ bot_manager = BotManager()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_seed_profiles()
-    yield
+    wd_task = asyncio.create_task(idle_watchdog())  # rev 19
+    try:
+        yield
+    finally:
+        wd_task.cancel()
 
 
 app = FastAPI(title="Nyx Minecraft Town GUI", lifespan=lifespan)
@@ -757,6 +775,7 @@ async def get_town_mode() -> dict[str, Any]:
 
 @app.post("/api/town-mode/down")
 async def town_mode_down() -> dict[str, Any]:
+    await _guard_throne()  # rev 19: no point freeing standbys if bots can't load
     return await asyncio.to_thread(town_down)
 
 
@@ -765,10 +784,124 @@ async def town_mode_up() -> dict[str, Any]:
     return await asyncio.to_thread(town_up)
 
 
+async def _throne_check() -> str:
+    """Resident Basalt pack alias from Pack Control, or '' if unreachable — a
+    monitoring outage must never block the town (rev 19)."""
+    try:
+        async with httpx.AsyncClient(timeout=4) as client:
+            r = await client.get(f"{PACK_CONTROL_URL}/api/status")
+            r.raise_for_status()
+            return str(r.json().get("loaded_alias", ""))
+    except Exception:
+        return ""
+
+
+async def _guard_throne() -> None:
+    alias = await _throne_check()
+    if alias in THRONEBLOCK:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Throne pack '{alias}' is resident — the town's Ollama brains "
+                "won't fit on this machine beside it. Switch Basalt to a lighter "
+                "pack (Pack Control :8093) first, or keep the town asleep."
+            ),
+        )
+
+
+# ── Idle Watchdog (rev 19) ─────────────────────────────────────────────────
+# mindcraft stops a bot's self-prompt loop after 3 quiet turns
+# (self_prompting_state=0 in its memory.json). The watchdog whispers stalled
+# bots back to work over RCON and, as a last resort, reseats a fully-stopped
+# town at most once an hour — never while a blocked throne pack is resident.
+WATCHDOG_STATE: dict[str, Any] = {"ticks": 0, "nudges": {}, "auto_wakes": 0, "last_report": "starting"}
+WD_TICK_SECS = 60
+WD_NUDGE_AFTER = 600
+WD_NUDGE_COOLDOWN = 900
+WD_WAKE_AFTER = 1200
+WD_WAKE_COOLDOWN = 3600
+
+
+def _active_bot_names() -> list[str]:
+    return [p["name"] for p in load_all_profiles() if p.get("active")]
+
+
+def _stopped_loops(names: list[str]) -> list[str]:
+    """Bots whose self-prompt loop is stopped AND idle past WD_NUDGE_AFTER."""
+    out = []
+    now = time.time()
+    for name in names:
+        mem = BOTS_DIR / name / "memory.json"
+        try:
+            data = json.loads(mem.read_text(encoding="utf-8"))
+            if data.get("self_prompting_state", 1) == 0 and now - mem.stat().st_mtime > WD_NUDGE_AFTER:
+                out.append(name)
+        except Exception:
+            continue
+    return out
+
+
+def _town_last_activity() -> float:
+    t = 0.0
+    candidates = [LOG_PATH, *BOTS_DIR.glob("*/memory.json")]
+    for p in candidates:
+        try:
+            t = max(t, p.stat().st_mtime)
+        except Exception:
+            pass
+    return t
+
+
+async def idle_watchdog() -> None:
+    last_nudge: dict[str, float] = {}
+    last_wake = 0.0
+    while True:
+        try:
+            await asyncio.sleep(WD_TICK_SECS)
+            WATCHDOG_STATE["ticks"] += 1
+            if not await asyncio.to_thread(_town_bot_pids):
+                WATCHDOG_STATE["last_report"] = "bots not running"
+                continue
+            if await _throne_check() in THRONEBLOCK:
+                WATCHDOG_STATE["last_report"] = "throne pack blocks the town"
+                continue
+            now = time.time()
+            names = _active_bot_names()
+            stopped = _stopped_loops(names) if names else []
+            for name in stopped:
+                if now - last_nudge.get(name, 0) < WD_NUDGE_COOLDOWN:
+                    continue
+                ok, _ = await asyncio.to_thread(
+                    town_features.rcon_command,
+                    f"msg {name} your goal is stalling — resume it now, ending this turn with a command block",
+                )
+                if ok:
+                    last_nudge[name] = now
+                    WATCHDOG_STATE["nudges"][name] = now
+            WATCHDOG_STATE["last_report"] = ("stopped loops: " + ", ".join(stopped)) if stopped else "all loops active"
+            if names and stopped and len(stopped) == len(names):
+                last_act = await asyncio.to_thread(_town_last_activity)
+                if now - last_act > WD_WAKE_AFTER and now - last_wake > WD_WAKE_COOLDOWN:
+                    last_wake = now
+                    WATCHDOG_STATE["auto_wakes"] += 1
+                    paths = [profile_path_for(safe_slug(n)) for n in names]
+                    await bot_manager.restart(paths)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the watchdog must never die on its own
+            WATCHDOG_STATE["last_report"] = f"error: {exc}"
+
+
+@app.get("/api/watchdog")
+async def watchdog_state() -> dict[str, Any]:
+    return WATCHDOG_STATE
+
+
 @app.post("/api/server/restart-bots")
 async def restart_bots(payload: RestartPayload | None = None) -> dict[str, Any]:
     if not (MINDCRAFT_DIR / "main.js").exists():
         raise HTTPException(status_code=400, detail=f"main.js not found in {MINDCRAFT_DIR}")
+    await _guard_throne()  # rev 19: dq6k on the throne = no room for the town
 
     profiles = load_all_profiles()
     requested = {safe_slug(n) for n in payload.active_names} if payload and payload.active_names else None
@@ -786,6 +919,13 @@ async def restart_bots(payload: RestartPayload | None = None) -> dict[str, Any]:
     result["profiles"] = slugs
     result["town_mode"] = town_result
     return result
+
+
+@app.post("/api/server/stop-bots")
+async def stop_bots() -> dict[str, Any]:
+    """Park the town (rev 19): stop tracked + orphaned bot processes and leave
+    the MC server running — the world stays walkable while brains unload."""
+    return await bot_manager.stop()
 
 
 @app.get("/api/server/logs")
@@ -1382,8 +1522,10 @@ HTML_PAGE = """<!doctype html>
       <span class="pill" id="ollamaStatus">Ollama: checking...</span>
       <span class="pill" id="slotsStatus">Slots: 0 / 3</span>
       <span class="pill" id="townModeStatus">Town mode: off</span>
+      <span class="pill" id="watchdogStatus">Watchdog: —</span>
       <button onclick="toggleTownMode()">Town Mode</button>
       <button class="primary" onclick="restartBots()">Restart Bots</button>
+      <button onclick="stopBots()">Stop Bots</button>
     </div>
   </header>
 
@@ -1696,6 +1838,15 @@ HTML_PAGE = """<!doctype html>
       await refreshAll();
     }
 
+    async function stopBots() {
+      setToast("Parking the town...");
+      const res = await fetch("/api/server/stop-bots", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) return setToast(data.detail || "Stop failed.");
+      setToast("Bots stopped — the world stays walkable.");
+      await refreshAll();
+    }
+
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
@@ -1709,6 +1860,11 @@ HTML_PAGE = """<!doctype html>
     async function refreshWatch() {
       let w;
       try { w = await fetch("/api/town/watch").then(r => r.json()); } catch { return; }
+      try {  // rev 19: the watchdog tells us who is stalled, straight from memory.json
+        const wd = await fetch("/api/watchdog").then(r => r.json());
+        const el = document.getElementById("watchdogStatus");
+        if (el) el.textContent = `Watchdog: ${String(wd.last_report || "—").slice(0, 60)}`;
+      } catch {}
       const grid = document.getElementById("watchGrid");
       grid.innerHTML = (w.bots || []).map(b => {
         const thoughts = (b.thoughts || []).map(t =>

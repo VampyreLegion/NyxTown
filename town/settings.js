@@ -16,7 +16,7 @@ const settings = {
         "./town_profiles/rowan.json",
     ],
 
-    "load_memory": false, // load memory from previous session
+    "load_memory": true, // load memory from previous session
     // rev 2 (2026-12-29): role goals on spawn (was: hello-world only) — bots were
     // standing still because mindcraft bots act only on messages/goals; the goal
     // command starts a perpetual self-prompting loop. Also dropped stale ./andy.json.
