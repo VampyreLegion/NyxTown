@@ -325,9 +325,12 @@
           const r = await postJson(`/api/guilds/${encodeURIComponent(document.getElementById("glJoinWho").value)}/join`, { villager: document.getElementById("glJoinV").value });
           toast(`Members: ${(r.members || []).join(", ")}`); render();
         } else if (act === "bpPost") {
-          // rev 26b: the map above already defaults missing coords to 0 —
-          // drop the `|| 64` so an intentional y=0 survives.
-          const [tx, ty, tz] = (document.getElementById("bpTarget").value || "").split(",").map((n) => parseInt((n || "").trim(), 10) || 0);
+          // rev 26c: map over three explicit slots so a short coord list
+          // defaults the missing ones to 0 instead of leaving them undefined
+          // (and an intentional y=0 survives — no `|| 64`).
+          const coords = (document.getElementById("bpTarget").value || "").split(",");
+          const [tx, ty, tz] = [coords[0], coords[1], coords[2]]
+              .map((n) => parseInt((n || "").trim(), 10) || 0);
           const blocks = {};
           for (const pair of (document.getElementById("bpBlocks").value || "").split(",")) {
             const [k, v] = pair.split(":").map((n) => (n || "").trim());

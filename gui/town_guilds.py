@@ -120,7 +120,13 @@ def _log_tail(path: Path, chars: int = 400_000) -> str:
             f.seek(0, 2)
             size = f.tell()
             f.seek(max(0, size - chars))
-            return f.read()
+            text = f.read()
+        if size > chars:
+            # rev 26c: the seek lands mid-line — the first line is a fragment
+            # and would break the ^-anchored header regex. Drop it.
+            nl = text.find("\n")
+            text = text[nl + 1:] if nl >= 0 else ""
+        return text
     except OSError:
         return ""
 
