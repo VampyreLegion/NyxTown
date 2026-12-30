@@ -3,6 +3,7 @@ news/latest.md
 news/headlines.json
 news/history/
 town_mode.json
+town_data/
 
 # python
 __pycache__/

@@ -1,0 +1,221 @@
+/* NyxTown Extended Features UI — drop-in vanilla JS panel (XSS-safe). */
+(() => {
+  const safeEsc = (s) =>
+    String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const safeHref = (u) => {
+    const s = String(u ?? "");
+    return /^https?:\/\//i.test(s) ? s : "";
+  };
+  const api = async (url, opts) => {
+    const r = await fetch(url, opts);
+    if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    return r.json();
+  };
+  const postJson = (url, body) =>
+    api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
+  function mount() {
+    const main = document.querySelector("main");
+    if (!main || document.getElementById("townFeaturesCard")) return;
+    const sec = document.createElement("section");
+    sec.id = "townFeaturesCard";
+    sec.className = "card span-all";
+    sec.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+        <h3 style="margin:0;font-size:15px;">🏛 Town Operations — Treasury, Bounties, Culture &amp; Mayor's Desk</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;" id="featTabs">
+          <button data-tab="mayor">Mayor</button>
+          <button data-tab="treasury">Treasury</button>
+          <button data-tab="bounties">Bounties</button>
+          <button data-tab="culture">Culture &amp; Votes</button>
+          <button data-tab="landmarks">Landmarks</button>
+          <button data-tab="skills">Skills &amp; Events</button>
+        </div>
+      </div>
+      <div id="featBody" class="gossip-feed" style="max-height:none;"></div>
+      <div id="featToast" class="toast" style="margin-top:8px;"></div>
+    `;
+    main.insertBefore(sec, main.querySelector(".logs-wrap") || null);
+
+    let tab = "mayor";
+    const toast = (m) => {
+      const el = document.getElementById("featToast");
+      el.textContent = m;
+      setTimeout(() => { if (el.textContent === m) el.textContent = ""; }, 4000);
+    };
+
+    const render = async () => {
+      const body = document.getElementById("featBody");
+      try {
+        if (tab === "mayor") {
+          const [sched, digs] = await Promise.all([api("/api/schedule"), api("/api/digests")]);
+          body.innerHTML = `
+            <div class="watch-meta">Schedule phase: <strong>${safeEsc(sched.current_phase.name)}</strong> — ${safeEsc(sched.current_phase.cue)}</div>
+            <div class="row-2">
+              <div class="field"><label>Message / Decree</label><input id="fmMsg" placeholder="Build a lantern path to the east river" /></div>
+              <div class="field"><label>Whisper Recipient (for Whisper only)</label><input id="fmWho" placeholder="Corvus" /></div>
+            </div>
+            <div class="actions">
+              <button class="primary" data-act="announce">Announce in game</button>
+              <button data-act="whisper">Whisper</button>
+              <button data-act="decree">Post Town Decree</button>
+              <button data-act="digest">Snapshot Daily Digest</button>
+            </div>
+            <div class="feed-label" style="margin-top:10px;">Archived digests</div>
+            <div>${(digs.digests || []).map((f) => `<span class="chip">${safeEsc(f)}</span>`).join("") || "none yet"}</div>
+          `;
+        } else if (tab === "treasury") {
+          const t = await api("/api/treasury");
+          const stockRows = Object.entries(t.stock || {}).map(([k, v]) => `<span class="chip">${safeEsc(k)}: ${safeEsc(v)}</span>`).join("");
+          body.innerHTML = `
+            <div class="chips">${stockRows || '<span class="chip">no stock recorded</span>'}</div>
+            <div class="watch-meta">Shortages: ${safeEsc((t.shortages || []).join(", ") || "none")}</div>
+            <div class="row-2">
+              <div class="field"><label>Item</label><input id="trItem" placeholder="bread" /></div>
+              <div class="field"><label>Delta (+/-)</label><input id="trDelta" type="number" value="8" /></div>
+            </div>
+            <div class="row-2">
+              <div class="field"><label>Actor</label><input id="trActor" value="Rowan" /></div>
+              <div class="field"><label>Note</label><input id="trNote" placeholder="restock" /></div>
+            </div>
+            <button class="primary" data-act="tx">Record Entry</button>
+            <div class="feed-label" style="margin-top:10px;">Recent ledger</div>
+            ${(t.ledger || []).slice(0, 8).map((l) => `<div class="g">${safeEsc(l.actor)}: ${l.delta >= 0 ? "+" : ""}${safeEsc(l.delta)} ${safeEsc(l.item)} (total ${safeEsc(l.total)})</div>`).join("")}
+          `;
+        } else if (tab === "bounties") {
+          const b = await api("/api/bounties");
+          const board = Object.entries(b.scoreboard || {}).map(([k, v]) => `<span class="chip">${safeEsc(k)}: ${safeEsc(v)} done</span>`).join("");
+          body.innerHTML = `
+            <div class="chips">${board || '<span class="chip">no completions yet</span>'}</div>
+            <div class="row-2">
+              <div class="field"><label>Bounty Title</label><input id="bnTitle" placeholder="Bridge across east river" /></div>
+              <div class="field"><label>Reward</label><input id="bnReward" placeholder="12 iron" /></div>
+            </div>
+            <button class="primary" data-act="bountyAdd">Post Bounty</button>
+            <div style="margin-top:10px;">
+              ${(b.bounties || []).map((x) => `
+                <div class="g">
+                  <span class="from">${safeEsc(x.title)}</span> [${safeEsc(x.status)}] (${safeEsc(x.reward || "honor")})
+                  ${x.status !== "done" ? `<button data-act="bountyDone" data-id="${safeEsc(x.id)}" style="margin-left:6px;padding:2px 8px;font-size:11px;">Complete</button>` : ""}
+                </div>`).join("") || '<div class="g">No bounties yet.</div>'}
+            </div>
+          `;
+        } else if (tab === "culture") {
+          const [rel, chr, vt] = await Promise.all([api("/api/relationships"), api("/api/chronicle"), api("/api/council/votes")]);
+          body.innerHTML = `
+            <div class="actions" style="margin-bottom:8px;">
+              <span class="pill ok">Alderman: ${safeEsc(vt.alderman)}</span>
+              <button data-act="relSync">Sync Relationships</button>
+              <button data-act="election">Start Alderman Election</button>
+            </div>
+            <div class="feed-label">Relationships</div>
+            <div class="chips">${(rel.edges || []).map((e) => `<span class="chip">${safeEsc(e.a)} ↔ ${safeEsc(e.b)}: ${safeEsc(e.mood)} (${safeEsc(e.score)})</span>`).join("") || '<span class="chip">sync to analyze gossip</span>'}</div>
+            <div class="feed-label">Council Polls</div>
+            ${(vt.polls || []).slice(0, 4).map((p) => `<div class="g"><span class="from">${safeEsc(p.topic)}</span> [${safeEsc(p.status)}] ${safeEsc(JSON.stringify(p.tally))} ${p.status === "open" ? `<button data-act="pollClose" data-id="${safeEsc(p.id)}" style="padding:2px 8px;font-size:11px;">Close</button>` : ""}</div>`).join("") || '<div class="g">No polls yet.</div>'}
+            <div class="feed-label">Chronicle</div>
+            ${(chr.entries || []).slice(0, 6).map((c) => `<div class="g"><span class="from">${safeEsc(c.title)}</span> (${safeEsc(c.date)}): ${safeEsc(c.body)} <button data-act="bookExport" data-id="${safeEsc(c.id)}" style="padding:2px 8px;font-size:11px;">Book cmd</button></div>`).join("") || '<div class="g">No chronicle entries yet.</div>'}
+          `;
+        } else if (tab === "landmarks") {
+          const lm = await api("/api/landmarks");
+          const dynBase = `http://${location.hostname}:${lm.dynmap_port || 8123}/`;
+          body.innerHTML = `
+            <div class="row-2">
+              <div class="field"><label>Landmark Name</label><input id="lmName" placeholder="Grand Viewing Hall" /></div>
+              <div class="field"><label>Coords (x,y,z)</label><input id="lmCoords" placeholder="12,68,-24" /></div>
+            </div>
+            <button class="primary" data-act="lmAdd">Add Landmark</button>
+            <div style="margin-top:10px;">
+              ${(lm.landmarks || []).map((x) => {
+                const href = safeHref(dynBase + x.dynmap_query);
+                const link = href ? `<a href="${safeEsc(href)}" target="_blank" rel="noopener noreferrer">Map ↗</a>` : "";
+                return `<div class="g"><span class="from">${safeEsc(x.name)}</span> (${safeEsc(x.x)}, ${safeEsc(x.y)}, ${safeEsc(x.z)}) ${link} <button data-act="lmDel" data-id="${safeEsc(x.id)}" style="margin-left:6px;padding:2px 8px;font-size:11px;">Remove</button></div>`;
+              }).join("") || '<div class="g">No landmarks yet.</div>'}
+            </div>
+          `;
+        } else if (tab === "skills") {
+          const [sk, ev] = await Promise.all([api("/api/skills"), api("/api/events")]);
+          body.innerHTML = `
+            <div class="actions" style="margin-bottom:8px;">
+              <button data-act="evScan">Scan MC Log for Breaking News</button>
+            </div>
+            <div class="feed-label">Breaking Local News</div>
+            ${(ev.events || []).slice(0, 8).map((e) => `<div class="g">[${safeEsc(e.time)}] <span class="from">${safeEsc(e.kind)}</span>: ${safeEsc(e.summary)}</div>`).join("") || '<div class="g">Quiet so far.</div>'}
+            <div class="feed-label" style="margin-top:10px;">Shared Skill Library (newAction)</div>
+            ${(sk.skills || []).map((s) => `<div class="g"><span class="from">${safeEsc(s.bot)}/${safeEsc(s.name)}</span> [${s.enabled ? "enabled" : "disabled"}] <button data-act="skillToggle" data-bot="${safeEsc(s.bot)}" data-file="${safeEsc(s.filename)}" data-enable="${!s.enabled}" style="padding:2px 8px;font-size:11px;">${s.enabled ? "Disable" : "Enable"}</button></div>`).join("") || '<div class="g">No saved JS skills found yet.</div>'}
+          `;
+        }
+      } catch (err) {
+        body.innerHTML = `<div class="g">Error: ${safeEsc(err.message)}</div>`;
+      }
+    };
+
+    sec.addEventListener("click", async (e) => {
+      const tbtn = e.target.closest("[data-tab]");
+      if (tbtn) { tab = tbtn.dataset.tab; return render(); }
+      const abtn = e.target.closest("[data-act]");
+      if (!abtn) return;
+      const act = abtn.dataset.act;
+      try {
+        if (act === "announce") {
+          const res = await postJson("/api/mayor/announce", { message: document.getElementById("fmMsg").value, add_to_chronicle: true });
+          toast(res.sent ? "Announced in-game!" : `Prepared (${res.detail})`);
+        } else if (act === "whisper") {
+          const res = await postJson("/api/mayor/whisper", { recipient: document.getElementById("fmWho").value, message: document.getElementById("fmMsg").value });
+          toast(res.sent ? "Whisper sent!" : `Prepared (${res.detail})`);
+        } else if (act === "decree") {
+          await postJson("/api/mayor/decree", { message: document.getElementById("fmMsg").value, add_to_chronicle: true });
+          toast("Decree saved — publish Gazette to deliver.");
+        } else if (act === "digest") {
+          const res = await postJson("/api/digests/snapshot");
+          toast(`Saved ${res.file}`); render();
+        } else if (act === "tx") {
+          await postJson("/api/treasury", {
+            item: document.getElementById("trItem").value,
+            delta: parseInt(document.getElementById("trDelta").value || "0", 10),
+            actor: document.getElementById("trActor").value,
+            note: document.getElementById("trNote").value,
+          });
+          toast("Ledger updated."); render();
+        } else if (act === "bountyAdd") {
+          await postJson("/api/bounties", { title: document.getElementById("bnTitle").value, reward: document.getElementById("bnReward").value });
+          toast("Bounty posted."); render();
+        } else if (act === "bountyDone") {
+          await postJson(`/api/bounties/${encodeURIComponent(abtn.dataset.id)}/complete`);
+          toast("Bounty completed & chronicled."); render();
+        } else if (act === "relSync") {
+          const r = await postJson("/api/relationships/sync");
+          toast(`Synced (${r.updated} new exchanges).`); render();
+        } else if (act === "election") {
+          await postJson("/api/council/election");
+          toast("Alderman election opened."); render();
+        } else if (act === "pollClose") {
+          const r = await postJson(`/api/council/votes/${encodeURIComponent(abtn.dataset.id)}/close`);
+          toast(`Winner: ${r.winner}`); render();
+        } else if (act === "bookExport") {
+          const r = await postJson(`/api/chronicle/${encodeURIComponent(abtn.dataset.id)}/book`);
+          toast(r.sent ? "Book given in-game!" : `Command ready: ${r.command.slice(0, 60)}...`);
+        } else if (act === "lmAdd") {
+          const [x, y, z] = (document.getElementById("lmCoords").value || "0,64,0").split(",").map((n) => parseInt(n.trim(), 10) || 0);
+          await postJson("/api/landmarks", { name: document.getElementById("lmName").value, x, y, z });
+          toast("Landmark saved."); render();
+        } else if (act === "lmDel") {
+          await api(`/api/landmarks/${encodeURIComponent(abtn.dataset.id)}`, { method: "DELETE" });
+          toast("Landmark removed."); render();
+        } else if (act === "evScan") {
+          const r = await postJson("/api/events/scan-log");
+          toast(`Scanned log (${r.added} new events).`); render();
+        } else if (act === "skillToggle") {
+          await postJson("/api/skills/toggle", { bot: abtn.dataset.bot, filename: abtn.dataset.file, enable: abtn.dataset.enable === "true" });
+          toast("Skill toggled."); render();
+        }
+      } catch (err) {
+        toast(`Error: ${err.message}`);
+      }
+    });
+
+    render();
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);
+  else mount();
+})();

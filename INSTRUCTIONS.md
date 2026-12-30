@@ -1,6 +1,6 @@
 # NyxTown — Instructions
 
-**How to run the game and the interface — rev 4 (2026-12-30)**
+**How to run the game and the interface — rev 5 (2026-12-30)**
 
 ## What you need
 
@@ -58,13 +58,17 @@ cp <repo>/town/profiles/*.json  ~/mindcraft/town_profiles/
 Download **Paper 1.21.1** into `~/minecraft-town/server/paper.jar`, and the
 **Dynmap CE** plugin (webbukkit/dynmap) into `server/plugins/`. Copy
 `server/server.properties` and `server/whitelist.json` into
-`~/minecraft-town/server/`.
+`~/minecraft-town/server/`. server.properties ships with RCON enabled
+(loopback bind via `rcon.ip=127.0.0.1`); the GUI's RCON password lives in the
+EnvironmentFile below — keep the two in sync.
 
 ### 4. Control GUI
 
 ```bash
-mkdir -p ~/nyx-mc-gui/news
+mkdir -p ~/nyx-mc-gui/news ~/nyx-mc-gui/static
 cp <repo>/gui/app.py          ~/nyx-mc-gui/app.py
+cp <repo>/gui/town_features.py ~/nyx-mc-gui/town_features.py
+cp <repo>/gui/static/features.js ~/nyx-mc-gui/static/features.js
 cp <repo>/gui/requirements.txt ~/nyx-mc-gui/
 cp <repo>/gui/news/seeds.json ~/nyx-mc-gui/news/
 pip install -r <repo>/gui/requirements.txt --break-system-packages
@@ -74,7 +78,10 @@ pip install -r <repo>/gui/requirements.txt --break-system-packages
 
 Copy `systemd/mc-town-server.service` and `systemd/nyx-mc-gui.service` into
 `/etc/systemd/system/` (they reference `/home/legion` paths — adjust if your
-home differs), then:
+home differs). The GUI unit reads an optional
+`EnvironmentFile=~/.nyx-studios/secrets/mc-town-rcon.env` (rev 17 — holds
+`MC_RCON_PASSWORD` + `DYNMAP_USE_RCON`; create it on a fresh box — it is not
+in git), then:
 
 ```bash
 sudo systemctl daemon-reload
@@ -89,6 +96,9 @@ sudo ufw allow from 192.168.1.0/24 to any port 8091   # GUI
 sudo ufw allow from 192.168.1.0/24 to any port 8081   # mindserver
 sudo ufw allow from 192.168.1.0/24 to any port 8123   # Dynmap
 ```
+
+RCON (25575) is deliberately **not** allowed through — the town's RCON client
+talks to Paper over loopback only.
 
 ### 7. Morning Gazette cron
 
