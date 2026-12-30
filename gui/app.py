@@ -85,6 +85,19 @@
 #   exposes its state; settings.js load_memory now true (memories + goals
 #   survive respawns); personas' tab-idle line replaced by the three-lives
 #   command-nudge (mindcraft kills a loop after 3 quiet auto-prompts).
+# rev 20 (2026-12-30) — the town is heard + sees its giants (Legion's features 1,3,4):
+#   POST /api/news/speak reads the day's paper aloud through Kokoro :8880
+#   (bf_isabella — my voice, the town's news; MP3 per issue, GUI 📻 Listen);
+#   giants_watch() feeds GIANTS WATCH into the TOWN BRIEF (whitelist names:
+#   arrivals/departures/deaths/chat — Corvus greets the players by name);
+#   honour() rings RCON bells (title card + firework sound + chronicle) on
+#   bounty completion, election/vote close, and via POST /api/honours.
+# rev 21 (2026-12-30) — the Nightly Dream (feature 5): news/dreams/ diaries
+#   written nightly by Nyx's own engine (history chapters + <=120-word
+#   first-person diaries + one seed); POST /api/dream/publish bakes each
+#   villager's diary into its profile conversing between <<<DREAM …>>>
+#   markers (idempotent) so the town wakes remembering yesterday —
+#   reflection memory WITHOUT residency cost.
 import asyncio
 import bisect
 import json
@@ -121,6 +134,8 @@ GUI_PORT = int(os.getenv("MC_TOWN_GUI_PORT", "8091"))
 PACK_CONTROL_URL = os.getenv("PACK_CONTROL_URL", "http://127.0.0.1:8093").rstrip("/")
 # Packs whose resident size leaves no room for the town's Ollama brains (rev 19).
 THRONEBLOCK = {a.strip() for a in os.getenv("TOWN_BLOCKED_PACKS", "dq6k").split(",") if a.strip()}
+KOKORO_URL = os.getenv("KOKORO_URL", "http://127.0.0.1:8880").rstrip("/")
+KOKORO_VOICE = os.getenv("KOKORO_VOICE", "bf_isabella")  # rev 20: the Gazette's voice
 
 DEFAULT_MODELS = {
     "qwen": os.getenv("DEFAULT_QWEN_MODEL", "qwen4:latest"),
@@ -144,6 +159,7 @@ SEEDS_FILE = NEWS_DIR / "seeds.json"
 LATEST_MD = NEWS_DIR / "latest.md"
 HEADLINES_JSON = NEWS_DIR / "headlines.json"
 HISTORY_DIR = NEWS_DIR / "history"
+DREAMS_DIR = NEWS_DIR / "dreams"  # rev 21: nightly dream diaries
 GAZETTE_START = "<<<GAZETTE"
 GAZETTE_END = "END GAZETTE>>>"
 DEFAULT_FEEDS = [
@@ -892,6 +908,53 @@ async def idle_watchdog() -> None:
             WATCHDOG_STATE["last_report"] = f"error: {exc}"
 
 
+# ── Nightly Dream (rev 21) ───────────────────────────────────────────────────
+# The diaries are WRITTEN by Nyx's engine each night (cron, news/dreams/).
+# This endpoint only BAKES them into the spawn prompts — between idempotent
+# <<<DREAM …>>> markers, replacing any previous night's dream.
+def _latest_diary(name: str) -> Path | None:
+    if not DREAMS_DIR.exists():
+        return None
+    for pat in (f"{name.lower()}-*.md", f"{name}-*.md", f"{name}*.md"):
+        cands = sorted(DREAMS_DIR.glob(pat), reverse=True)
+        if cands:
+            return cands[0]
+    return None
+
+
+@app.get("/api/dreams")
+async def list_dreams() -> dict[str, Any]:
+    files = sorted((p.name for p in DREAMS_DIR.glob("*-*.md") if p.is_file()), reverse=True) if DREAMS_DIR.exists() else []
+    return {"dreams": files[:30]}
+
+
+@app.post("/api/dream/publish")
+async def dream_publish() -> dict[str, Any]:
+    """Every villager wakes remembering what THEY did yesterday."""
+    injected: dict[str, str] = {}
+    for profile in load_all_profiles():
+        if not profile.get("active"):
+            continue
+        name = profile.get("name", "")
+        diary = _latest_diary(name)
+        if diary is None:
+            injected[name] = "no diary"
+            continue
+        p = profile_path_for(profile["slug"])
+        data = json.loads(p.read_text(encoding="utf-8"))
+        text = diary.read_text(encoding="utf-8").strip()
+        block = f"<<<DREAM {diary.stem}>>>\n{text[:900]}\nEND DREAM>>>"
+        conv = data.get("conversing", "")
+        if "<<<DREAM " in conv:
+            conv = re.sub(r"<<<DREAM [^>]*>>>.*?END DREAM>>>", block, conv, flags=re.S)
+        else:
+            conv = conv.rstrip() + "\n\n" + block
+        data["conversing"] = conv
+        atomic_write_text(p, json.dumps(data, indent=2, ensure_ascii=False))
+        injected[name] = diary.name
+    return {"injected": injected}
+
+
 @app.get("/api/watchdog")
 async def watchdog_state() -> dict[str, Any]:
     return WATCHDOG_STATE
@@ -1303,6 +1366,64 @@ async def news_seed(payload: SeedPayload) -> dict[str, Any]:
     return {"seeded": True, "seeds": seeds}
 
 
+def _gazette_speech_text() -> str:
+    """Radio script from today's paper: masthead, world headlines, town stories
+    (rev 20). Markdown stripped; bounded so a runaway feed can't fill Kokoro's queue."""
+    heads: list[str] = []
+    try:
+        for h in json.loads(HEADLINES_JSON.read_text(encoding="utf-8"))[:6]:
+            t = str(h.get("title", "")).strip().rstrip(".")
+            if t:
+                heads.append(t)
+    except Exception:
+        pass
+    town_txt = ""
+    try:
+        md = LATEST_MD.read_text(encoding="utf-8")
+        m = re.search(r"## Seeded stories.*?\n(.*?)(?:\n## |\Z)", md, re.S)
+        if m:
+            town_txt = re.sub(r"[*_#`>-]+", " ", m.group(1))
+    except Exception:
+        pass
+    parts = [f"The Nyx Gazette. {date.today().strftime('%A, %B %D, %Y')}. Good morning.".replace("%D", "%d")]
+    if heads:
+        parts.append("World headlines: " + ". ".join(heads) + ".")
+    if town_txt.strip():
+        parts.append("And from the town's own press: " + " ".join(town_txt.split())[:400] + ".")
+    parts.append("That is all for today's paper. The council convenes at seven. Go well.")
+    return " ".join(parts)
+
+
+@app.post("/api/news/speak")
+async def news_speak() -> dict[str, Any]:
+    """Read the day's paper aloud through Kokoro — my voice, the town's news."""
+    text = _gazette_speech_text()
+    if len(text) < 40:
+        raise HTTPException(status_code=422, detail="Nothing to speak — publish the Gazette first")
+    try:
+        async with httpx.AsyncClient(timeout=180) as client:
+            r = await client.post(
+                f"{KOKORO_URL}/v1/audio/speech",
+                json={"model": "kokoro", "voice": KOKORO_VOICE, "input": text,
+                      "response_format": "mp3"},
+            )
+            r.raise_for_status()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Kokoro unreachable: {exc}") from exc
+    out = NEWS_DIR / f"gazette-{date.today().isoformat()}.mp3"
+    out.write_bytes(r.content)
+    return {"saved": str(out.name), "bytes": len(r.content),
+            "url": f"/api/news/speak/{out.name}", "chars": len(text)}
+
+
+@app.get("/api/news/speak/{fname}")
+async def news_speak_file(fname: str):
+    p = NEWS_DIR / Path(fname).name
+    if p.suffix != ".mp3" or not p.exists():
+        raise HTTPException(status_code=404, detail="No such issue")
+    return FileResponse(p, media_type="audio/mpeg")
+
+
 @app.post("/api/news/publish")
 async def news_publish() -> dict[str, Any]:
     # rev 14: quiet the town BEFORE Corvus's memory.json is rewritten, so the
@@ -1570,6 +1691,7 @@ HTML_PAGE = """<!doctype html>
           <button onclick="seedStory()">✒️ Seed story</button>
           <button onclick="refreshNews()">🔄 Refresh headlines</button>
           <button class="primary" onclick="publishNews()">📣 Publish to town</button>
+          <button id="gazetteListenBtn" onclick="speakGazette()">📻 Listen</button>
         </div>
         <span class="toast" id="newsToast"></span>
       </div>
@@ -1845,6 +1967,20 @@ HTML_PAGE = """<!doctype html>
       if (!res.ok) return setToast(data.detail || "Stop failed.");
       setToast("Bots stopped — the world stays walkable.");
       await refreshAll();
+    }
+
+    async function speakGazette() {
+      const btn = document.getElementById("gazetteListenBtn");
+      if (btn) btn.disabled = true;
+      setToast("Reading the paper aloud...");
+      try {
+        const res = await fetch("/api/news/speak", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) { setToast(data.detail || "Speak failed."); return; }
+        const a = new Audio(data.url);
+        a.play().catch(() => setToast("Recorded: " + data.saved + " (play it from the file)."));
+        setToast("Gazette recorded: " + data.saved);
+      } catch { setToast("Speak failed."); } finally { if (btn) btn.disabled = false; }
     }
 
     function esc(s) {

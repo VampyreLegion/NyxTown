@@ -430,6 +430,7 @@ EVENT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ("advancement", re.compile(r": (\w+) has made the advancement \[([^\]]+)\]"), "{0} achieved [{1}]."),
     ("goal", re.compile(r": (\w+) has reached the goal \[([^\]]+)\]"), "{0} reached goal [{1}]."),
     ("challenge", re.compile(r": (\w+) has completed the challenge \[([^\]]+)\]"), "{0} completed challenge [{1}]."),
+    ("death", re.compile(r": (\w+) was slain"), "{0} was slain."),
     ("diamond", re.compile(r": .*?<(\w+)>.*?\bdiamond", re.IGNORECASE), "{0} spotted or mentioned diamonds."),
     ("storm", re.compile(r"Changing to thunder|Set the weather to thunder", re.IGNORECASE), "A thunderstorm rolled over Nyx Town."),
 ]
@@ -470,6 +471,77 @@ def scan_mc_log_events(limit: int = 300) -> dict[str, Any]:
     events = events[-100:]
     _write_json(EVENTS_FILE, events)
     return {"added": added, "events": list(reversed(events[-20:]))}
+
+
+# ── Giants Watch (rev 20, feature 3) ────────────────────────────────────────
+# The GIANTS are the players. The town should know when you visit — Corvus
+# greets you with yesterday's gossip instead of five polite strangers.
+WHITELIST_FILE = Path.home() / "minecraft-town" / "server" / "whitelist.json"
+FALLBACK_GIANTS = ["VampyreLegion", "Maia", "Lyra"]
+
+
+def _giants() -> set[str]:
+    try:
+        data = json.loads(WHITELIST_FILE.read_text(encoding="utf-8"))
+        # rev 20b: the whitelist includes the villagers themselves (usercache
+        # remembers every joiner) — giants are the humans, minus the bots.
+        names = {w.get("name", "") for w in data if w.get("name")} - set(COUNCIL_NAMES)
+        if names:
+            return names
+    except Exception:
+        pass
+    return set(FALLBACK_GIANTS)
+
+
+def giants_watch(limit: int = 6) -> list[str]:
+    """Recent GIANT doings from the MC log — arrivals, departures, deaths, chat."""
+    out: list[str] = []
+    if not MC_LOG.exists():
+        return out
+    giants = _giants()
+    for line in MC_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]:
+        item = ""
+        m = re.search(r": (\w+) joined the game$", line)
+        if m and m.group(1) in giants:
+            item = f"{m.group(1)} arrived in town"
+        else:
+            m = re.search(r": (\w+) left the game$", line)
+            if m and m.group(1) in giants:
+                item = f"{m.group(1)} left town"
+            else:
+                m = re.search(r": (\w+) was slain", line)
+                if m and m.group(1) in giants:
+                    item = f"{m.group(1)} was slain"
+                else:
+                    m = re.search(r"<(\w+)> (.+)$", line)
+                    if m and m.group(1) in giants:
+                        txt = m.group(2).strip()
+                        if txt and not txt.startswith("/") and not txt.startswith("*"):
+                            item = f"{m.group(1)} said: {txt[:80]}"
+        if item and (not out or out[-1] != item):
+            out.append(item)
+    return out[-limit:]
+
+
+# ── Honours (rev 20, feature 4) ──────────────────────────────────────────────
+def honour(text: str, subtitle: str = "\u2014 recorded by the Nyx Gazette \u2014",
+           color: str = "gold", chronicle: bool = True) -> dict[str, Any]:
+    """Ring the town's bells over RCON: title card + firework sound for every
+    completed deed, and a chronicle entry unless the caller already wrote one."""
+    sent = 0
+    total = 3 if _rcon_enabled() else 0
+    if _rcon_enabled():
+        cmds = [
+            "title @a title " + json.dumps({"text": _mc_safe_str(text, 48), "color": color}),
+            "title @a subtitle " + json.dumps({"text": _mc_safe_str(subtitle, 48), "color": "yellow"}),
+            "playsound minecraft:entity.firework_rocket.large_blast master @a ~ ~ ~ 0.8 1.2",
+        ]
+        for c in cmds:
+            ok, _d = rcon_command(c)
+            sent += int(ok)
+    if chronicle:
+        _append_chronicle(f"Honour: {text[:60]}", text, category="honour", author="Corvus")
+    return {"sent": total > 0 and sent == total, "sent_count": sent, "commands": total}
 
 
 def _skill_roots() -> list[tuple[str, Path]]:
@@ -596,6 +668,9 @@ def build_prompt_addendum() -> str:
     if sched.get("enabled"):
         phase = _current_phase(sched)
         parts.append(f"TIME PHASE ({phase['name']}): {phase['cue']}")
+    giants = giants_watch()  # rev 20 feature 3
+    if giants:
+        parts.append("GIANTS WATCH: " + "; ".join(giants))
     return " | ".join(parts)
 
 
@@ -684,7 +759,14 @@ async def complete_bounty(bounty_id: str) -> dict[str, Any]:
                 f"{who} completed bounty '{b['title']}' (reward: {b.get('reward') or 'honor'}).",
                 category="project", author=who,
             )
-            return b
+            honoured = (
+                await asyncio.to_thread(
+                    honour, f"{who} completed '{b['title'][:40]}'",
+                    subtitle="a bounty of the town is met", chronicle=False,
+                )
+                if _rcon_enabled() else {"sent": False}
+            )
+            return {**b, "honoured": bool(honoured.get("sent"))}
     raise HTTPException(status_code=404, detail="Bounty not found")
 
 
@@ -837,6 +919,21 @@ async def post_skill_toggle(payload: SkillToggle) -> dict[str, Any]:
     return {"toggled": False, "filename": target.name, "enabled": target.name.endswith(".js")}
 
 
+class HonourCreate(BaseModel):
+    text: str
+    subtitle: str = "\u2014 recorded by the Nyx Gazette \u2014"
+
+
+@router.post("/api/honours")
+@_serialised
+async def post_honour(payload: HonourCreate) -> dict[str, Any]:
+    """Any deed deserves a bell (rev 20): title card + sound + chronicle."""
+    msg = _mc_safe_str(payload.text, 48)
+    if not msg:
+        raise HTTPException(status_code=400, detail="Empty honour")
+    return await asyncio.to_thread(honour, msg, _mc_safe_str(payload.subtitle, 48))
+
+
 @router.post("/api/mayor/announce")
 @_serialised
 async def mayor_announce(payload: MayorMessage) -> dict[str, Any]:
@@ -938,6 +1035,11 @@ async def close_vote(poll_id: str) -> dict[str, Any]:
                 f"'{p['topic']}' resolved with winner '{winner}' ({tally}).",
                 category="election" if p["kind"] == "election" else "project", author="Council",
             )
+            if winner and _rcon_enabled():
+                await asyncio.to_thread(
+                    honour, f"{winner} carries the town's mandate",
+                    subtitle=f"'{p['topic'][:40]}' resolved", color="aqua", chronicle=False,
+                )
             return {**p, "tally": tally}
     raise HTTPException(status_code=404, detail="Poll not found")
 
