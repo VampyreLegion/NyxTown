@@ -154,6 +154,10 @@ def test_save_archive_audit(tmp_path):
     with pytest.raises(HTTPException):  # .. anywhere in the path
         appmod._validate_save_archive(
             make("bad_dot.tar.gz", [("world", None), ("world/../evil.txt", b"x")]))
+    corrupt = tmp_path / "corrupt.tar.gz"
+    corrupt.write_bytes(b"not a gzip at all")  # rev 23d: raw ReadError -> 500
+    with pytest.raises(HTTPException):
+        appmod._validate_save_archive(corrupt)
 
 
 # ── rev 22: constitution summary ─────────────────────────────────────────────

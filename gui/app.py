@@ -122,6 +122,9 @@
 #   world.prev-* capped at 7; failed snapshots unlink their .part; _inject_dream()
 #   is the shared, tested bake path. HTML_PAGE (669 lines) MOVED to
 #   gui/static/index.html — app.py is server code now.
+# rev 23d (2026-12-30) — review polish: INSTRUCTIONS.md copies index.html (a
+#   fresh install died on FileNotFoundError at import); corrupt gzip raises a
+#   consistent 500 instead of a raw tarfile.ReadError.
 import asyncio
 import bisect
 import json
@@ -1058,8 +1061,11 @@ def _validate_save_archive(p: Path) -> None:
     EVERY entry inside world/ (a stray ops.json at the root would otherwise
     overwrite server files), and no link/device/FIFO entries."""
     import tarfile
-    with tarfile.open(p, "r:gz") as tar:
-        members = tar.getmembers()
+    try:  # rev 23d: a corrupt gzip is a 500 like every other audit failure
+        with tarfile.open(p, "r:gz") as tar:
+            members = tar.getmembers()
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=f"corrupt archive: {exc}")
     if not members:
         raise HTTPException(status_code=500, detail="empty archive")
     for m in members:

@@ -69,6 +69,7 @@ mkdir -p ~/nyx-mc-gui/news ~/nyx-mc-gui/static
 cp <repo>/gui/app.py          ~/nyx-mc-gui/app.py
 cp <repo>/gui/town_features.py ~/nyx-mc-gui/town_features.py
 cp <repo>/gui/static/features.js ~/nyx-mc-gui/static/features.js
+cp <repo>/gui/static/index.html  ~/nyx-mc-gui/static/index.html   # rev 23c split: app.py reads it at import
 cp <repo>/gui/requirements.txt ~/nyx-mc-gui/
 cp <repo>/gui/news/seeds.json ~/nyx-mc-gui/news/
 pip install -r <repo>/gui/requirements.txt --break-system-packages
