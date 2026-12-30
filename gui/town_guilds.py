@@ -36,6 +36,7 @@ LOG_PATH: Path | None = None
 _honour: Callable[..., Any] | None = None
 _chronicle: Callable[..., Any] | None = None
 _write_lock = threading.Lock()  # guild/blueprint read-modify-write cycles
+_PINS_LOCK = threading.Lock()   # rev 31: pins.json read-modify-write cycles
 
 
 def init(log_path: Path | None = None,
@@ -118,14 +119,17 @@ def _desired_pins() -> list[dict[str, Any]]:
     bounties that carry coordinates."""
     pins: list[dict[str, Any]] = []
     for bp in load_blueprints():
-        if bp.get("status") != "active":
+        # rev 31: "building" rides with "active" — the reviewer caught the pin
+        # vanishing the moment Start building was clicked, mid-work.
+        if bp.get("status") not in ("active", "building"):
             continue
         t = bp.get("target") or {}
         if t.get("x") is None or t.get("z") is None:
             continue
         pins.append({"id": f"bp-{bp['id']}",
                      "label": _pin_label(bp.get("name") or "Blueprint"),
-                     "icon": "house", "x": int(t["x"]), "y": int(t.get("y") or 64),
+                     "icon": "house", "x": int(t["x"]),
+                     "y": int(t["y"]) if t.get("y") is not None else 64,
                      "z": int(t["z"]), "world": "world", "kind": "blueprint"})
     for b in tf._load_bounties():
         if b.get("status") not in ("open", "claimed"):
@@ -134,7 +138,8 @@ def _desired_pins() -> list[dict[str, Any]]:
             continue
         pins.append({"id": f"bounty-{b['id']}",
                      "label": _pin_label(b.get("title") or "Bounty"),
-                     "icon": "sign", "x": int(b["x"]), "y": int(b.get("y") or 64),
+                     "icon": "sign", "x": int(b["x"]),
+                     "y": int(b["y"]) if b.get("y") is not None else 64,
                      "z": int(b["z"]), "world": "world", "kind": "bounty"})
     return pins
 
@@ -150,27 +155,44 @@ def sync_pins() -> dict[str, Any]:
     the work finishes. SYNC core (the guild routes are sync/threadpool); the
     async bounty routes wrap it in asyncio.to_thread."""
     desired = {p["id"]: p for p in _desired_pins()}
-    current = {p["id"]: p for p in _load_pins()}
     rcon_ok = bool(tf.DYNMAP_USE_RCON and tf._rcon_enabled())
-    added, removed = [], []
-    for pid, p in desired.items():
-        if pid in current:
-            continue
-        if rcon_ok:
-            cmd = (f'dmarker add id:{pid} "{p["label"]}" icon:{p["icon"]} '
-                   f'x:{p["x"]} y:{p["y"]} z:{p["z"]} world:{p["world"]}')
-            tf.rcon_command(cmd)
-        added.append(pid)
-    for pid in current:
-        if pid in desired:
-            continue
-        if rcon_ok:
-            tf.rcon_command(f"dmarker delete id:{pid}")
-        removed.append(pid)
-    if added or removed:
-        tf._write_json(PINS_FILE, list(desired.values()))
-    return {"added": added, "removed": removed, "rcon_synced": rcon_ok,
-            "pins": list(desired.values())}
+    added, removed, failed = [], [], []
+    with _PINS_LOCK:  # rev 31: one lock per file — the watcher and a manual
+        # /api/pins/sync can no longer interleave read-modify-write cycles.
+        current = {p["id"]: p for p in _load_pins()}
+        for pid, p in desired.items():
+            if pid in current:
+                continue
+            if rcon_ok:
+                cmd = (f'dmarker add id:{pid} "{p["label"]}" icon:{p["icon"]} '
+                       f'x:{p["x"]} y:{p["y"]} z:{p["z"]} world:{p["world"]}')
+                ok, out = tf.rcon_command(cmd)
+                # rev 31: dmarker answers with the marker line on success; an
+                # error reply means the pin is NOT on the map, so do not mark
+                # it synced (it retries on the next tick).
+                if ok and ("added" in out.lower() or "dmarker" in out.lower()
+                           or out == ""):
+                    added.append(pid)
+                else:
+                    failed.append(pid)
+            else:
+                added.append(pid)
+        for pid in current:
+            if pid in desired:
+                continue
+            if rcon_ok:
+                ok, out = tf.rcon_command(f"dmarker delete id:{pid}")
+                if ok and ("deleted" in out.lower() or "dmarker" in out.lower()
+                           or out == ""):
+                    removed.append(pid)
+                else:
+                    failed.append(pid)
+            else:
+                removed.append(pid)
+        if added or removed:
+            tf._write_json(PINS_FILE, list(desired.values()))
+    return {"added": added, "removed": removed, "failed": failed,
+            "rcon_synced": rcon_ok, "pins": list(desired.values())}
 
 
 # ── rev 30: the Material Wanted Board — treasury stock vs the build's needs ──
@@ -229,13 +251,17 @@ def deliver_material(bid: str, d: DeliverIn) -> dict[str, Any]:
         bp = next((x for x in bps if x["id"] == bid), None)
         if bp is None:
             raise HTTPException(404, "no such blueprint")
+        if bp.get("status") not in ("active", "building"):
+            raise HTTPException(400,
+                                f"{bp.get('name', bid)} is {bp.get('status')} — nothing left to supply")
         required = {str(k): int(v) for k, v in (bp.get("blocks") or {}).items()}
         if item not in required:
             raise HTTPException(400, f"{item} is not on the blueprint's list")
-        have = int(tf._load_treasury().get("stock", {}).get(item, 0))
-        if have < d.qty:
-            raise HTTPException(400, f"the treasury shelf holds {have} {item}, not {d.qty}")
-        data = tf.treasury_tx(item, -d.qty, d.by, f"delivered to {bp.get('name', bid)}")
+        # rev 31: the sufficiency check lives INSIDE _TREASURY_LOCK — two
+        # concurrent deliveries can no longer both pass an unlocked read and
+        # over-credit the shelf (the clamp used to round the second down).
+        data = tf.treasury_tx(item, -d.qty, d.by, f"delivered to {bp.get('name', bid)}",
+                              require_sufficient=True)
         supplied = bp.setdefault("supplied", {})
         supplied[item] = int(supplied.get(item, 0)) + d.qty
         deliveries = bp.setdefault("deliveries", [])

@@ -200,8 +200,6 @@
           // rev 25: guilds & blueprints — the culture layer.
           // rev 30: + the Wanted Board — the economy feeds the builds.
           const [d, bps, wb] = await Promise.all([api("/api/guilds"), api("/api/blueprints"), api("/api/wanted")]);
-          const wbById = {};
-          for (const w of (wb.board || [])) wbById[w.id] = w;
           const guildOpts = d.guilds.map((g) => `<option value="${safeEsc(g.id)}">${safeEsc(g.name)}</option>`).join("");
           body.innerHTML = `
             <div class="g" style="margin-bottom:8px;"><b>GUILDS</b> — charter, chair, and who builds with whom. Membership grows by craft: a villager whose newAction work matches a guild's domain is detected as an apprentice.</div>
@@ -289,7 +287,7 @@
               villager: (wi && wi.value.trim()) || "Corvus",
               reply: text,
             });
-            toast(r.whispered ? `Answered — whispered to ${r.from}.` : `Answered (chronicled; whisper ${r.whispered}).`);
+            toast(r.whispered ? `Answered — whispered to ${r.from}.` : `Answered — chronicled, not whispered.`);
             render();
           }
         } else if (act === "announce") {

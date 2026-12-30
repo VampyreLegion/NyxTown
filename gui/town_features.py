@@ -383,8 +383,8 @@ def _villager_names() -> list[str]:
 
 
 def _auto_recipient(to: str) -> str:
-    """rev 29: 'the Council' / empty / unknown -> Corvus, the council chair.
-    A known villager name passes through as itself."""
+    """rev 29: empty or a council-ish alias -> Corvus, the council chair.
+    Anything else passes through as itself (an unknown name is a name)."""
     if not to or to.lower() in ("council", "the council", "town", "mayor"):
         return "Corvus"
     return to
@@ -404,8 +404,31 @@ def post_mail(payload: "MailCreate") -> dict[str, Any]:
             "created_at": _now_iso()}
     with _MAIL_LOCK:
         items = _load_mail()
+        # rev 31: a monotonic sequence number breaks the _now_iso() second-
+        # resolution tie — letters posted in the same second still trim in
+        # insertion order.
+        item["_seq"] = max((m.get("_seq", 0) for m in items), default=0) + 1
         items.append(item)
-        _write_json(MAIL_FILE, items[-100:])  # the box keeps the last 100
+        # rev 31: the cap trims the OLDEST ANSWERED letters first — an
+        # unanswered petition is never discarded, however full the box is.
+        # (Order matters: newest-first, then answered-first — the same shape
+        # the GET route serves, so the box reads newest-letter-on-top.)
+        # The sort key carries the insertion index as a tiebreaker: _now_iso()
+        # has second resolution, so same-second letters would otherwise sort
+        # arbitrarily and the trim could drop the wrong one.
+        items.sort(key=lambda m: (m.get("created_at", ""), m.get("_seq", 0)),
+                   reverse=True)
+        if len(items) > 100:
+            answered = [m for m in items if m.get("answered")]
+            unanswered = [m for m in items if not m.get("answered")]
+            # Keep the newest (100 - len(unanswered)) answered letters; the
+            # oldest answered ones are what get trimmed. When unanswered
+            # alone fills the box, every answered letter goes.
+            room = max(0, 100 - len(unanswered))
+            items = answered[len(answered) - room:] + unanswered
+            if len(items) > 100:  # unanswered alone overflowed the box
+                items = items[-100:]
+        _write_json(MAIL_FILE, items)
     return item
 
 
@@ -416,6 +439,8 @@ def answer_mail(mail_id: str, villager: str, reply: str,
     mid = _safe_id(mail_id)
     who = _clean_text(villager, 32) or "Corvus"
     text = _clean_text(reply, 300)
+    if not text:
+        raise HTTPException(status_code=400, detail="Empty reply")
     with _MAIL_LOCK:
         items = _load_mail()
         item = next((m for m in items if m["id"] == mid), None)
@@ -424,6 +449,7 @@ def answer_mail(mail_id: str, villager: str, reply: str,
         item["answered"] = True
         item["reply"] = text
         item["replied_at"] = _now_iso()
+        item["replied_by"] = who  # rev 31: the UI shows WHO answered after a reload
         _write_json(MAIL_FILE, items)
     try:
         _append_chronicle(f"Mail answered: {item['to'][:40]}",
@@ -431,10 +457,18 @@ def answer_mail(mail_id: str, villager: str, reply: str,
                           category="town", author=who)
     except Exception:
         pass
+    # rev 31: post_mail() stores `from` with _clean_text(), which allows
+    # spaces and @ selectors — validate it as a plain username before it goes
+    # into a msg command, and skip the whisper when it is not one.
     sent = False
-    if whisper and text and _rcon_enabled():
+    target = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("from", "")))
+    # rev 31: only a PLAIN username (no spaces, no @ selector) is whisperable
+    # — "@Maia" and "Maia @home" both sanitise to "Maia", which would msg the
+    # wrong entity, so they skip the whisper entirely.
+    plain = bool(re.fullmatch(r"[A-Za-z0-9_-]+", str(item.get("from", "")).strip()))
+    if whisper and text and plain and target and _rcon_enabled():
         try:
-            sent, _ = rcon_command(f"msg {item['from']} {text}")
+            sent, _ = rcon_command(f"msg {target} {text}")
         except Exception:
             sent = False
     return {**item, "whispered": sent}
@@ -1038,17 +1072,24 @@ async def get_treasury() -> dict[str, Any]:
     return {**data, "shortages": _shortages(data), "ledger": list(reversed(data["ledger"][-30:]))}
 
 
-def treasury_tx(item: str, delta: int, actor: str = "Town", note: str = "") -> dict[str, Any]:
+def treasury_tx(item: str, delta: int, actor: str = "Town", note: str = "",
+                require_sufficient: bool = False) -> dict[str, Any]:
     """rev 30: ONE locked read-modify-write of the ledger — shared by
     POST /api/treasury and the Wanted Board's deliveries (the rev 26
-    cross-lock lesson: one lock per file, whoever writes). The stock clamp
-    (max 0) means a check-then-act race can only round a delivery down."""
+    cross-lock lesson: one lock per file, whoever writes).
+    rev 31: require_sufficient=True moves the sufficiency check INSIDE the
+    lock and raises instead of clamping — a delivery that cannot be fully
+    paid off the shelf is refused, never silently rounded down."""
     item = re.sub(r"[^a-zA-Z0-9_]", "_", item.strip().lower()).strip("_")
     if not item:
         raise HTTPException(status_code=400, detail="Invalid item name")
     with _TREASURY_LOCK:
         data = _load_treasury()
-        new_qty = max(0, int(data["stock"].get(item, 0)) + delta)
+        have = int(data["stock"].get(item, 0))
+        if require_sufficient and have + delta < 0:
+            raise HTTPException(status_code=400,
+                                detail=f"the treasury shelf holds {have} {item}, not {-delta}")
+        new_qty = max(0, have + delta)
         data["stock"][item] = new_qty
         data["ledger"].append({
             "at": _now_iso(), "actor": _clean_text(actor, 32), "item": item,

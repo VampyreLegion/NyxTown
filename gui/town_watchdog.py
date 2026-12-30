@@ -172,7 +172,10 @@ async def _gazette_join_watch() -> None:
         tail = tf.MC_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]
     except Exception:
         return
-    giants = tf._giants()
+    # rev 31: rev 26 added Nyx to the whitelist, so _giants() now includes
+    # her — but the Surveyor is a bot, not a giant with hands. Exclude the
+    # whole council, not just COUNCIL_NAMES.
+    giants = tf._giants() - set(tf.COUNCIL_NAMES) - {"Nyx"}
     for line in tail:
         m = re.search(r": (\w+) joined the game$", line)
         if not m or m.group(1) not in giants:
@@ -180,8 +183,11 @@ async def _gazette_join_watch() -> None:
         name = m.group(1)
         if name in delivered:
             continue
-        ok, _ = await asyncio.to_thread(tf.rcon_command, tf._written_book_give_cmd(entry, name))
-        if not ok:  # rev 24b: mark only what actually landed
+        ok, out = await asyncio.to_thread(tf.rcon_command, tf._written_book_give_cmd(entry, name))
+        # rev 31: rcon_command() returns True whenever Paper ANSWERS — even
+        # "No player was found" for a logged-off giant. Only a "Gave " reply
+        # means the book actually landed (mark-on-success, rev 24b extended).
+        if not ok or "Gave " not in (out or ""):
             continue
         delivered.add(name)
         _wd_event("gazette-join", f"{name} received today's Gazette")

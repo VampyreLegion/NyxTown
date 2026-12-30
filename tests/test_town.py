@@ -362,8 +362,10 @@ def test_gazette_join_watch(monkeypatch, tmp_path):
     monkeypatch.setattr(tf2, "_giants", lambda: {"Maia", "VampyreLegion"})
     monkeypatch.setattr(tf2, "_rcon_enabled", lambda: True)
     sent: list[str] = []
+    # rev 31: Paper's give reply is "Gave [Written Book] to <name>" — the
+    # watcher now requires that marker before marking a delivery.
     monkeypatch.setattr(tf2, "rcon_command",
-                        lambda cmd: (sent.append(cmd) or (True, "")))
+                        lambda cmd: (sent.append(cmd) or (True, f"Gave [Book] to {cmd.split()[-1]}")))
     monkeypatch.setattr(tgz, "gazette_book_entry",
                         lambda: {"id": "g", "title": "Nyx Gazette X",
                                  "author": "Nyx Gazette", "body": "paper"})
@@ -382,6 +384,43 @@ def test_gazette_join_watch(monkeypatch, tmp_path):
     sent.clear()
     asyncio.run(twd._gazette_join_watch())
     assert sent == []
+
+
+def test_gazette_join_watch_no_player_found(monkeypatch, tmp_path):
+    """rev 31: rcon_command() returns True whenever Paper ANSWERS — even
+    'No player was found' for a logged-off giant. Only a 'Gave ' reply
+    counts as delivered; a failed send retries on a later tick."""
+    import asyncio
+    import town_features as tf2
+    import town_watchdog as twd
+    import town_gazette as tgz
+    log = tmp_path / "latest.log"
+    log.write_text("[23:59:02] [Server thread/INFO]: Maia joined the game\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(tf2, "MC_LOG", log)
+    monkeypatch.setattr(tf2, "_giants", lambda: {"Maia"})
+    monkeypatch.setattr(tf2, "_rcon_enabled", lambda: True)
+    sent: list[str] = []
+    # first tick: Paper answers "No player was found" — NOT a delivery
+    monkeypatch.setattr(tf2, "rcon_command",
+                        lambda cmd: (sent.append(cmd) or (True, "No player was found")))
+    monkeypatch.setattr(tgz, "gazette_book_entry",
+                        lambda: {"id": "g", "title": "Nyx Gazette X",
+                                 "author": "Nyx Gazette", "body": "paper"})
+    from datetime import date
+    today = date.today().isoformat()
+    reg = tmp_path / "news" / f".gazette-join-{today}.json"
+    monkeypatch.setattr(twd, "_gazette_join_registry", lambda d: reg)
+    asyncio.run(twd._gazette_join_watch())
+    assert len(sent) == 1  # tried, but not marked delivered
+    assert not reg.exists()  # nothing persisted — the registry stays empty
+    # second tick: Maia is online, Paper says "Gave ..." — now delivered
+    sent.clear()
+    monkeypatch.setattr(tf2, "rcon_command",
+                        lambda cmd: (sent.append(cmd) or (True, "Gave [Written Book] to Maia")))
+    asyncio.run(twd._gazette_join_watch())
+    assert len(sent) == 1
+    assert json.loads(reg.read_text())["delivered"] == ["Maia"]
 
 
 def test_pins_sync(monkeypatch, tmp_path):
@@ -425,6 +464,31 @@ def test_pins_sync(monkeypatch, tmp_path):
     assert json.loads((tmp_path / "pins.json").read_text()) == []
     assert any(c.startswith("dmarker delete id:bp-town-center") for c in cmds)
     assert any(c.startswith("dmarker delete id:bounty-b2") for c in cmds)
+
+    # rev 31: a BUILDING blueprint keeps its pin — the reviewer caught the
+    # Town Center pin vanishing the moment Start building was clicked.
+    # (Re-post it first: the done step above already cleared the pin.)
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="active"))
+    tgl.sync_pins()
+    cmds.clear()
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="building"))
+    # The pin is already on the map from the active step above — the fix
+    # means it SURVIVES the building transition, not that it re-adds.
+    res3 = tgl.sync_pins()
+    assert res3["added"] == [] and res3["removed"] == []
+    assert [p["id"] for p in json.loads((tmp_path / "pins.json").read_text())] == ["bp-town-center"]
+    assert cmds == []  # no dmarker traffic — the pin simply stays
+    # rev 31: an intentional y=0 survives (no `or 64`) — force a re-add by
+    # removing the pin first, then check the dmarker command carries y:0.
+    bps = json.loads((tmp_path / "blueprints.json").read_text())
+    bps[0]["target"] = {"x": 10, "y": 0, "z": -5}
+    tf2._write_json(tmp_path / "blueprints.json", bps)
+    pins = json.loads((tmp_path / "pins.json").read_text())
+    pins.clear()
+    tf2._write_json(tmp_path / "pins.json", pins)
+    cmds.clear()
+    tgl.sync_pins()
+    assert any("y:0" in c for c in cmds), cmds
 
 
 # ── rev 26: the Surveyor — profile, toggle, inclusion logic ──────────────────
@@ -509,6 +573,59 @@ def test_mail_lifecycle(monkeypatch, tmp_path):
         tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body=f"note {i}"))
     assert len(tf2._load_mail()) == 100
 
+    # rev 31: the cap trims the oldest ANSWERED letters first — an
+    # unanswered petition is never discarded, however full the box is
+    monkeypatch.setattr(tf2, "MAIL_FILE", tmp_path / "mail2.json")
+    first = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body="the first letter"))
+    second = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body="the second letter"))
+    answered = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body="an old answered one"))
+    tf2.answer_mail(answered["id"], "Mira", "noted")
+    for i in range(120):
+        tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body=f"filler {i}"))
+    letters = tf2._load_mail()
+    assert len(letters) == 100
+    ids = {m["id"] for m in letters}
+    assert first["id"] in ids, "unanswered letter was trimmed"
+    assert second["id"] in ids, "unanswered letter was trimmed"
+    assert answered["id"] not in ids, "the answered letter should be the one that goes"
+
+
+def test_answer_mail_replied_by_and_whisper(monkeypatch, tmp_path):
+    """rev 31: replied_by persists so the UI shows WHO answered after a
+    reload; the whisper target is validated as a plain username."""
+    import town_features as tf2
+    monkeypatch.setattr(tf2, "MAIL_FILE", tmp_path / "mail.json")
+    chronicle: list = []
+    monkeypatch.setattr(tf2, "_append_chronicle",
+                        lambda title, body, **kw: chronicle.append(title))
+    monkeypatch.setattr(tf2, "_rcon_enabled", lambda: True)
+    whispered: list = []
+    monkeypatch.setattr(tf2, "rcon_command",
+                        lambda cmd: (whispered.append(cmd) or (True, "")))
+
+    # an empty reply 400s server-side (matching the UI)
+    item = tf2.post_mail(tf2.MailCreate(sender="Maia", to="Corvus", body="hello"))
+    try:
+        tf2.answer_mail(item["id"], "Corvus", "   ")
+        assert False, "empty reply should 400"
+    except Exception as exc:
+        assert "400" in str(exc) or "Empty" in str(exc)
+
+    # a real answer persists replied_by for the UI
+    res = tf2.answer_mail(item["id"], "Corvus", "The lanterns are lit.")
+    assert res["replied_by"] == "Corvus"
+    assert res["whispered"] is True
+    assert any("Maia" in c for c in whispered)
+
+    # a sender with spaces / @ selectors is NOT whisperable — the whisper is
+    # skipped, but the letter is still answered and chronicled
+    whispered.clear()
+    item2 = tf2.post_mail(tf2.MailCreate(sender="@Maia", to="Corvus", body="hi"))
+    res2 = tf2.answer_mail(item2["id"], "Corvus", "welcome home")
+    assert res2["answered"] and res2["replied_by"] == "Corvus"
+    assert res2["whispered"] is False, "a selector-shaped sender should not whisper"
+    assert not any("Maia" in c for c in whispered), whispered
+
 
 # ── rev 30: the Material Wanted Board ────────────────────────────────────────
 def test_wanted_board_and_deliveries(monkeypatch, tmp_path):
@@ -567,7 +684,48 @@ def test_wanted_board_and_deliveries(monkeypatch, tmp_path):
     except Exception as exc:
         assert "400" in str(exc) or "not on" in str(exc)
 
+    # rev 31: a DONE or CANCELLED build takes no more deliveries
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="done"))
+    try:
+        tgl.deliver_material("town-center", tgl.DeliverIn(item="oak_planks", qty=1))
+        assert False, "should 400 on a finished build"
+    except Exception as exc:
+        assert "400" in str(exc) or "done" in str(exc)
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="active"))
+
     # the Wanted Board rides into the TOWN BRIEF
     monkeypatch.setattr(tf2, "MC_LOG", tmp_path / "nolog.log")
     brief = tf2.build_prompt_addendum()
     assert "WANTED" in brief and "The Town Center" in brief
+
+
+def test_deliver_race_locked_check(monkeypatch, tmp_path):
+    """rev 31: the sufficiency check lives INSIDE _TREASURY_LOCK — two
+    concurrent deliveries of the whole shelf can no longer both pass an
+    unlocked read and over-credit the blueprint."""
+    import threading
+    import town_features as tf2
+    import town_guilds as tgl
+    monkeypatch.setattr(tgl, "BLUEPRINTS_FILE", tmp_path / "blueprints.json")
+    monkeypatch.setattr(tf2, "TREASURY_FILE", tmp_path / "treasury.json")
+    tgl.load_blueprints()
+    tf2.treasury_tx("oak_planks", 100, "Rowan", "milled")
+
+    results: list = []
+    def try_deliver():
+        try:
+            results.append(tgl.deliver_material(
+                "town-center", tgl.DeliverIn(item="oak_planks", qty=100, by="Rival")))
+        except Exception as exc:
+            results.append(exc)
+    threads = [threading.Thread(target=try_deliver) for _ in range(2)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+
+    ok = [r for r in results if isinstance(r, dict)]
+    errs = [r for r in results if not isinstance(r, dict)]
+    assert len(ok) == 1 and len(errs) == 1, f"expected one win, one refusal: {results}"
+    assert "shelf" in str(errs[0])
+    # the shelf is empty and exactly one delivery was credited
+    assert tf2._load_treasury()["stock"]["oak_planks"] == 0
+    assert tgl.load_blueprints()[0]["supplied"]["oak_planks"] == 100
