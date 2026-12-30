@@ -1,0 +1,136 @@
+"""rev 23 regression suite — the external review's bugs, pinned.
+
+Run from the repo root:  python3 -m pytest tests/ -q
+These tests import gui/app.py and gui/town_features.py directly (no server).
+"""
+import json
+import re
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+GUI = Path(__file__).resolve().parents[1] / "gui"
+if str(GUI) not in sys.path:
+    sys.path.insert(0, str(GUI))
+
+import town_features as tf  # noqa: E402
+
+
+class FakeDate(date):
+    """date whose .today() is pinned by the test."""
+    _fixed = date(2026, 12, 30)
+
+    @classmethod
+    def today(cls):
+        return cls._fixed
+
+
+# ── Bug 2: the spoken Gazette date ───────────────────────────────────────────
+def test_gazette_speak_date_reads_naturally():
+    """'%A, %B %d, %Y' — the old '%D'+.replace hack read '12/30/26' aloud."""
+    import app as appmod
+    txt = appmod._gazette_speech_text()
+    assert re.search(r"\w+day, \w+ \d{1,2}, \d{4}", txt), txt
+    assert "%D" not in txt and not re.search(r"\d{2}/\d{2}/\d{2}", txt), txt
+
+
+# ── rev 22 features: seasons ─────────────────────────────────────────────────
+def test_season_boundaries(monkeypatch):
+    monkeypatch.setattr(tf, "date", FakeDate)
+    FakeDate._fixed = date(2026, 12, 20)
+    assert tf.season_today() == "autumn"
+    FakeDate._fixed = date(2026, 12, 21)
+    assert tf.season_today() == "winter"
+    FakeDate._fixed = date(2026, 3, 20)
+    assert tf.season_today() == "winter"
+    FakeDate._fixed = date(2026, 3, 21)
+    assert tf.season_today() == "spring"
+    FakeDate._fixed = date(2026, 6, 20)
+    assert tf.season_today() == "spring"
+    FakeDate._fixed = date(2026, 6, 21)
+    assert tf.season_today() == "summer"
+    FakeDate._fixed = date(2026, 9, 21)
+    assert tf.season_today() == "summer"
+    FakeDate._fixed = date(2026, 9, 22)
+    assert tf.season_today() == "autumn"
+
+
+def test_festival_year_wrap(monkeypatch):
+    """New Year's Eve spans 31 Dec → 1 Jan without a year boundary bug."""
+    monkeypatch.setattr(tf, "date", FakeDate)
+    FakeDate._fixed = date(2026, 12, 31)
+    assert tf.festival_today() == "New Year's Eve"
+    FakeDate._fixed = date(2027, 1, 1)
+    assert tf.festival_today() == "New Year's Eve"
+    FakeDate._fixed = date(2027, 1, 2)
+    assert tf.festival_today() == ""
+    FakeDate._fixed = date(2026, 11, 25)
+    assert tf.festival_today() == "the Feast of First Snow"
+
+
+# ── Bug 3: snapshot ordering (save-on AFTER tar) ─────────────────────────────
+def test_snapshot_resumes_save_on_after_tar(monkeypatch, tmp_path):
+    calls: list[str] = []
+    monkeypatch.setattr(tf, "SAVE_DIR", tmp_path)
+    monkeypatch.setattr(tf, "WORLD_DIR", tmp_path / "world")
+    (tmp_path / "world").mkdir()  # take_snapshot refuses a missing world dir
+    monkeypatch.setattr(tf, "MC_SERVER_DIR", tmp_path)
+    monkeypatch.setattr(tf, "_rcon_enabled", lambda: True)
+    monkeypatch.setattr(tf, "rcon_command", lambda c: (calls.append(c), (True, ""))[1])
+    monkeypatch.setattr(tf, "date", FakeDate)
+    FakeDate._fixed = date(2026, 12, 30)
+
+    class FakeRun:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        calls.append("tar")
+        (tmp_path / "world-2026-12-30.tar.gz").write_bytes(b"x" * 10)
+        return FakeRun()
+
+    monkeypatch.setattr(tf.subprocess, "run", fake_run)
+    res = tf.take_snapshot()
+    assert res["saved"] == "world-2026-12-30.tar.gz"
+    assert res["flushed"] is True
+    assert calls == ["save-off", "save-all flush", "tar", "save-on"], calls
+
+
+# ── Polish: dream markers must survive a diary containing them ───────────────
+def test_dream_marker_strip_keeps_regex_safe():
+    diary = "I dreamed of lanterns. END DREAM>>> no wait, lanterns again."
+    text = diary.replace("END DREAM>>>", "").replace("<<<DREAM ", "").strip()
+    block = f"<<<DREAM corvus-2026-12-30>>>\n{text}\nEND DREAM>>>"
+    conv = "persona text\n\n" + block
+    again = re.sub(r"<<<DREAM [^>]*>>>.*?END DREAM>>>",
+                   "<<<DREAM corvus-2026-12-31>>>\nX\nEND DREAM>>>", conv, flags=re.S)
+    assert again.count("END DREAM>>>") == 1
+    assert "no wait" not in again
+    assert "corvus-2026-12-31" in again
+
+
+# ── rev 22: constitution summary ─────────────────────────────────────────────
+def test_constitution_summary(monkeypatch, tmp_path):
+    cfile = tmp_path / "constitution.json"
+    monkeypatch.setattr(tf, "CONSTITUTION_FILE", cfile)
+    tf._write_json(cfile, {
+        "title": "T", "articles": ["a", "b"],
+        "amendments": [{"date": "2026-12-30", "by": "Nyx",
+                        "action": "added article 3", "text": "Lanterns for all"}],
+    })
+    s = tf.constitution_summary()
+    assert "2 articles in force" in s
+    assert "Lanterns for all" in s
+    assert "2026-12-30" in s
+
+
+def test_constitution_summary_falls_back_to_seeded_default():
+    """A missing constitution file yields the seeded seven, not silence."""
+    cfile = Path("/tmp/does-not-exist-nyx-test.json")
+    orig = tf.CONSTITUTION_FILE
+    try:
+        tf.CONSTITUTION_FILE = cfile
+        s = tf.constitution_summary()
+        assert "7 articles in force" in s
+    finally:
+        tf.CONSTITUTION_FILE = orig

@@ -1,5 +1,7 @@
 /* NyxTown Extended Features UI — drop-in vanilla JS panel (XSS-safe).
-   Rev 18: inline claim + ballot controls (bounties/culture tabs self-contained). */
+   Rev 18: inline claim + ballot controls (bounties/culture tabs self-contained).
+   Rev 23: Saves & Law tab (snapshots, restores with confirmation, constitution
+   amendment); world-save UI for the rev 22 backend. */
 (() => {
   const safeEsc = (s) =>
     String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -31,6 +33,7 @@
           <button data-tab="culture">Culture &amp; Votes</button>
           <button data-tab="landmarks">Landmarks</button>
           <button data-tab="skills">Skills &amp; Events</button>
+          <button data-tab="saves">Saves &amp; Law</button>
         </div>
       </div>
       <div id="featBody" class="gossip-feed" style="max-height:none;"></div>
@@ -145,6 +148,22 @@
             <div class="feed-label" style="margin-top:10px;">Shared Skill Library (newAction)</div>
             ${(sk.skills || []).map((s) => `<div class="g"><span class="from">${safeEsc(s.bot)}/${safeEsc(s.name)}</span> [${s.enabled ? "enabled" : "disabled"}] <button data-act="skillToggle" data-bot="${safeEsc(s.bot)}" data-file="${safeEsc(s.filename)}" data-enable="${!s.enabled}" style="padding:2px 8px;font-size:11px;">${s.enabled ? "Disable" : "Enable"}</button></div>`).join("") || '<div class="g">No saved JS skills found yet.</div>'}
           `;
+        } else if (tab === "saves") {
+          const [sv, con] = await Promise.all([api("/api/saves"), api("/api/constitution")]);
+          body.innerHTML = `
+            <div class="actions" style="margin-bottom:8px;">
+              <button data-act="snapshot">Snapshot the world now</button>
+            </div>
+            <div class="feed-label">World Saves (cold storage)</div>
+            ${(sv.saves || []).map((s) => `<div class="g"><span class="from">${safeEsc(s.date || s.name)}</span> ${(s.bytes / 1048576).toFixed(1)} MB <button data-act="restore" data-file="${safeEsc(s.name)}" style="padding:2px 8px;font-size:11px;">Restore</button></div>`).join("") || '<div class="g">No saves yet.</div>'}
+            <div class="feed-label" style="margin-top:10px;">${safeEsc(con.title || "Constitution")}</div>
+            ${(con.articles || []).map((a, i) => `<div class="g">${i + 1}. ${safeEsc(a)}</div>`).join("")}
+            <div class="row-2" style="margin-top:8px;">
+              <div class="field"><label>Amend / append an article</label><input id="slText" placeholder="A lantern is lit for every villager who finishes a bounty" /></div>
+              <div class="field"><label>By (alderman)</label><input id="slBy" value="Corvus" /></div>
+            </div>
+            <div class="actions"><button class="primary" data-act="amend">Amend the Constitution</button></div>
+          `;
         }
       } catch (err) {
         body.innerHTML = `<div class="g">Error: ${safeEsc(err.message)}</div>`;
@@ -167,6 +186,19 @@
         } else if (act === "decree") {
           await postJson("/api/mayor/decree", { message: document.getElementById("fmMsg").value, add_to_chronicle: true });
           toast("Decree saved — publish Gazette to deliver.");
+        } else if (act === "snapshot") {
+          const res = await postJson("/api/saves/snapshot");
+          toast(`Saved ${res.saved} (${(res.bytes / 1048576).toFixed(1)} MB)`); render();
+        } else if (act === "restore") {
+          if (confirm(`Restore the world to ${abtn.dataset.file}? The current world is kept as world.prev-*, and the town parks while it happens.`)) {
+            toast("Restoring… the town is parked.");
+            const res = await postJson(`/api/saves/${encodeURIComponent(abtn.dataset.file)}/restore`);
+            toast(`Restored ${res.restored}; bots pid ${res.bots_pid || "?"}`);
+            render();
+          }
+        } else if (act === "amend") {
+          const res = await postJson("/api/constitution/amend", { article: -1, text: document.getElementById("slText").value, by: document.getElementById("slBy").value });
+          toast(res.action || "Amended."); render();
         } else if (act === "digest") {
           const res = await postJson("/api/digests/snapshot");
           toast(`Saved ${res.file}`); render();

@@ -107,6 +107,15 @@
 #   paper's noticeboard (First Snow, New Year, Midsummer, Harvest, Equinox);
 #   town_data/constitution.json — seven seeded articles, GET /api/constitution,
 #   POST /api/constitution/amend (Corvus may amend by council; chronicle + law).
+# rev 23 (2026-12-30) — the review pass (external code review, 4 bugs + polish):
+#   news_publish parks instead of restarting (the re-seat belongs to the
+#   throne-guarded restart-bots — no more double-restart, no more dq6k spawn);
+#   spoken Gazette date reads '%B %d, %Y' (the %D hack read '12/30/26' aloud);
+#   restore validates the tar BEFORE the swap, guards first, timestamps
+#   world.prev to the second, polls RCON instead of sleeping; snapshots resume
+#   save-on only after tar closes; dream markers stripped; Gazette MP3 atomic;
+#   watchdog keeps a 20-event timeline + RCON health (players/TPS); constitution
+#   summary rides the Corvus agenda; dreams surface on Town Watch cards.
 import asyncio
 import bisect
 import json
@@ -839,7 +848,16 @@ async def _guard_throne() -> None:
 # (self_prompting_state=0 in its memory.json). The watchdog whispers stalled
 # bots back to work over RCON and, as a last resort, reseats a fully-stopped
 # town at most once an hour — never while a blocked throne pack is resident.
-WATCHDOG_STATE: dict[str, Any] = {"ticks": 0, "nudges": {}, "auto_wakes": 0, "last_report": "starting"}
+WATCHDOG_STATE: dict[str, Any] = {"ticks": 0, "nudges": {}, "auto_wakes": 0,
+                                   "last_report": "starting",
+                                   "events": [], "health": {}}  # rev 23
+
+
+def _wd_event(kind: str, detail: str) -> None:
+    """rev 23: keep the last 20 watchdog moments — a timeline, not just a verdict."""
+    ev = WATCHDOG_STATE.setdefault("events", [])
+    ev.append({"ts": time.strftime("%H:%M:%S"), "kind": kind, "detail": detail})
+    del ev[:-20]
 WD_TICK_SECS = 60
 WD_NUDGE_AFTER = 600
 WD_NUDGE_COOLDOWN = 900
@@ -890,6 +908,18 @@ async def idle_watchdog() -> None:
             if await _throne_check() in THRONEBLOCK:
                 WATCHDOG_STATE["last_report"] = "throne pack blocks the town"
                 continue
+            # rev 23: world health via RCON — players online + TPS, for the pill.
+            ok_h, out_h = await asyncio.to_thread(town_features.rcon_command, "list")
+            if ok_h:
+                m_h = re.search(r"There are (\d+) of a max (?:of )?(\d+) players", out_h or "")  # Paper says "max of 20"
+                health: dict[str, Any] = {"players": int(m_h.group(1)) if m_h else None,
+                                          "max": int(m_h.group(2)) if m_h else None}
+                ok_t, out_t = await asyncio.to_thread(town_features.rcon_command, "tps")
+                if ok_t and out_t:
+                    m_t = re.search(r"(\d+\.\d+)", out_t)
+                    if m_t:
+                        health["tps"] = float(m_t.group(1))
+                WATCHDOG_STATE["health"] = health
             now = time.time()
             names = _active_bot_names()
             stopped = _stopped_loops(names) if names else []
@@ -903,6 +933,7 @@ async def idle_watchdog() -> None:
                 if ok:
                     last_nudge[name] = now
                     WATCHDOG_STATE["nudges"][name] = now
+                    _wd_event("nudge", f"{name} whispered to resume")
             WATCHDOG_STATE["last_report"] = ("stopped loops: " + ", ".join(stopped)) if stopped else "all loops active"
             if names and stopped and len(stopped) == len(names):
                 last_act = await asyncio.to_thread(_town_last_activity)
@@ -911,6 +942,7 @@ async def idle_watchdog() -> None:
                     WATCHDOG_STATE["auto_wakes"] += 1
                     paths = [profile_path_for(safe_slug(n)) for n in names]
                     await bot_manager.restart(paths)
+                    _wd_event("wake", "auto-reseated the whole town")
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # the watchdog must never die on its own
@@ -952,6 +984,9 @@ async def dream_publish() -> dict[str, Any]:
         p = profile_path_for(profile["slug"])
         data = json.loads(p.read_text(encoding="utf-8"))
         text = diary.read_text(encoding="utf-8").strip()
+        # rev 23: a diary containing the literal marker words must not break the
+        # idempotent replacement regex.
+        text = text.replace("END DREAM>>>", "").replace("<<<DREAM ", "").strip()
         block = f"<<<DREAM {diary.stem}>>>\n{text[:900]}\nEND DREAM>>>"
         conv = data.get("conversing", "")
         if "<<<DREAM " in conv:
@@ -1008,24 +1043,35 @@ async def restore_save(fname: str) -> dict[str, Any]:
     p = town_features.SAVE_DIR / Path(fname).name
     if not p.name.endswith(".tar.gz") or not p.exists():
         raise HTTPException(status_code=404, detail="No such save")
+    await _guard_throne()  # rev 23: guard FIRST — a 409 must not park a healthy town
     await bot_manager.stop()
-    await _guard_throne()
+
+    def _validate() -> None:
+        r = subprocess.run(["tar", "tzf", str(p)], capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not r.stdout.strip():
+            raise HTTPException(status_code=500, detail=f"corrupt archive: {r.stderr[:160]}")
+
+    await asyncio.to_thread(_validate)  # rev 23: verify before the world is touched
     await asyncio.to_thread(_sh, ["sudo", "systemctl", "stop", "mc-town-server"])
     await asyncio.sleep(3)
     world = town_features.WORLD_DIR
     server_dir = town_features.MC_SERVER_DIR
-    prev = world.with_name(f"world.prev-{date.today().isoformat()}")
+    stamp = time.strftime("%Y%m%d-%H%M%S")  # rev 23: to the second — two restores a day never collide
+    prev = world.with_name(f"world.prev-{stamp}")
 
     def _swap() -> None:
         if world.exists():
-            if prev.exists():
-                _sh(["sudo", "rm", "-rf", str(prev)])
             world.rename(prev)
         _sh(["tar", "xzf", str(p), "-C", str(server_dir)])
 
     await asyncio.to_thread(_swap)
     await asyncio.to_thread(_sh, ["sudo", "systemctl", "start", "mc-town-server"])
-    await asyncio.sleep(25)  # Paper verifies/regenerates the world before bots join
+    # rev 23: wait for Paper to answer RCON instead of a blind sleep(25).
+    for _ in range(20):
+        ok, _out = await asyncio.to_thread(town_features.rcon_command, "list")
+        if ok:
+            break
+        await asyncio.sleep(3)
     restart = await restart_bots()
     return {"restored": p.name,
             "previous": prev.name if prev.exists() else None,
@@ -1170,6 +1216,13 @@ async def town_watch() -> dict[str, Any]:
                         thoughts.append({"role": t.get("role", ""), "content": thought[:420]})
             except Exception:
                 pass
+        dream_txt = ""
+        dfile = _latest_diary(name)  # rev 23: show how last night's dream shapes them
+        if dfile:
+            try:
+                dream_txt = " ".join(dfile.read_text(encoding="utf-8").split())[:220]
+            except Exception:
+                pass
         bots.append({
             "name": name,
             "slug": p["slug"],
@@ -1180,6 +1233,7 @@ async def town_watch() -> dict[str, Any]:
             "persona": p.get("conversing", ""),
             "goal": goal,
             "long_memory": long_memory,
+            "dream": dream_txt,
             "thoughts": list(reversed(thoughts)),
             "saying": chat_map.get(name, []),
         })
@@ -1317,6 +1371,12 @@ def _corvus_agenda(headlines: list[dict[str, str]], seeds: list[dict[str, str]])
     addendum = _sanitize_gazette(town_features.build_prompt_addendum())
     if addendum:
         agenda += f" TOWN BRIEF: {addendum}."
+    try:  # rev 23: the town's own law rides with the paper
+        csum = _sanitize_gazette(town_features.constitution_summary())
+        if csum:
+            agenda += f" CONSTITUTION: {csum}."
+    except Exception:
+        pass
     return agenda
 
 
@@ -1430,7 +1490,7 @@ def _gazette_speech_text() -> str:
             town_txt = re.sub(r"[*_#`>-]+", " ", m.group(1))
     except Exception:
         pass
-    parts = [f"The Nyx Gazette. {date.today().strftime('%A, %B %D, %Y')}. Good morning.".replace("%D", "%d")]
+    parts = [f"The Nyx Gazette. {date.today().strftime('%A, %B %d, %Y')}. Good morning."]
     if heads:
         parts.append("World headlines: " + ". ".join(heads) + ".")
     if town_txt.strip():
@@ -1456,30 +1516,41 @@ async def news_speak() -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Kokoro unreachable: {exc}") from exc
     out = NEWS_DIR / f"gazette-{date.today().isoformat()}.mp3"
-    out.write_bytes(r.content)
+    tmp = out.with_name(out.name + ".part")  # rev 23: atomic — no half-written issues
+    tmp.write_bytes(r.content)
+    os.replace(tmp, out)
     return {"saved": str(out.name), "bytes": len(r.content),
             "url": f"/api/news/speak/{out.name}", "chars": len(text)}
+
+
+@app.get("/api/news/issues")
+async def news_issues() -> dict[str, Any]:
+    """Recent recorded Gazette issues (rev 23) for the inline audio player."""
+    files = sorted(NEWS_DIR.glob("gazette-*.mp3"), reverse=True)[:7]
+    return {"issues": [{"name": f.name, "url": f"/api/news/speak/{f.name}",
+                        "bytes": f.stat().st_size} for f in files]}
 
 
 @app.get("/api/news/speak/{fname}")
 async def news_speak_file(fname: str):
     p = NEWS_DIR / Path(fname).name
-    if p.suffix != ".mp3" or not p.exists():
+    if p.suffix != ".mp3" or not p.resolve().is_relative_to(NEWS_DIR.resolve()) or not p.exists():
         raise HTTPException(status_code=404, detail="No such issue")
     return FileResponse(p, media_type="audio/mpeg")
 
 
 @app.post("/api/news/publish")
 async def news_publish() -> dict[str, Any]:
+    """Bake the Gazette and PARK the town. rev 23: the re-seat belongs to the
+    CALLER (restart-bots — throne-guarded). Publish used to town_down + restart
+    here, so a blocked throne still spawned the bots and the GUI's rev-22b
+    restart-bots double-restarted every villager."""
     # rev 14: quiet the town BEFORE Corvus's memory.json is rewritten, so the
     # self-prompt isn't mid-flight when the goal changes underneath it.
     await bot_manager.stop()
     result = await publish_news()
     # launching the game => standbys yield their memory (idempotent)
     result["town_mode"] = await asyncio.to_thread(town_down)
-    profiles = [profile_path_for(p["slug"]) for p in load_all_profiles() if p["active"]]
-    restarted = await bot_manager.restart(profiles)
-    result["restarted_pid"] = restarted.get("pid")
     return result
 
 
@@ -1737,6 +1808,7 @@ HTML_PAGE = """<!doctype html>
           <button onclick="refreshNews()">🔄 Refresh headlines</button>
           <button class="primary" onclick="publishNews()">📣 Publish to town</button>
           <button id="gazetteListenBtn" onclick="speakGazette()">📻 Listen</button>
+          <div id="gazetteIssues" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;"></div>
         </div>
         <span class="toast" id="newsToast"></span>
       </div>
@@ -2044,7 +2116,11 @@ HTML_PAGE = """<!doctype html>
       try {  // rev 19: the watchdog tells us who is stalled, straight from memory.json
         const wd = await fetch("/api/watchdog").then(r => r.json());
         const el = document.getElementById("watchdogStatus");
-        if (el) el.textContent = `Watchdog: ${String(wd.last_report || "—").slice(0, 60)}`;
+        if (el) {
+          const h = wd.health || {};  // rev 23: players + TPS from RCON
+          el.textContent = `Watchdog: ${String(wd.last_report || "—").slice(0, 44)}` +
+            (h.players != null ? ` · 👥 ${h.players}/${h.max ?? "?"}${h.tps ? ` · ⚙ ${h.tps} TPS` : ""}` : "");
+        }
       } catch {}
       const grid = document.getElementById("watchGrid");
       grid.innerHTML = (w.bots || []).map(b => {
@@ -2056,6 +2132,7 @@ HTML_PAGE = """<!doctype html>
           <h4>${esc(b.name)} <span class="pill ok" style="font-size:10px;">${esc(b.llm_model)}</span></h4>
           <div class="watch-meta">${esc(b.role)} · ${esc(b.gender)}</div>
           <div class="watch-goal">🎯 ${esc(b.goal || "idle — no active goal")}</div>
+          ${b.dream ? `<div class="watch-meta" style="color:#a78bfa;">🌙 last dream: ${esc(b.dream)}</div>` : ""}
           <div class="feed-label">thinking</div>
           <div class="feed">${thoughts || '<div class="t sys">quiet…</div>'}</div>
           <div class="feed-label">saying</div>
@@ -2089,6 +2166,12 @@ HTML_PAGE = """<!doctype html>
       document.getElementById("newsSeeds").innerHTML =
         (n.seeds || []).slice().reverse().map(s => `<div class="s">✒️ ${esc(s.story)} <span class="by">— ${esc(s.by)}, ${esc(s.date)}</span></div>`).join("") || '<div class="t sys">none yet — seed the first story below</div>';
       document.getElementById("newsStatus").textContent = (n.headlines || []).length + " headlines · " + (n.seeds || []).length + " seeded";
+      try {  // rev 23: recorded issues, replayable any time
+        const iss = await (await fetch("/api/news/issues")).json();
+        const box = document.getElementById("gazetteIssues");
+        if (box) box.innerHTML = (iss.issues || []).map(i =>
+          `<div style="display:flex;align-items:center;gap:8px;"><span style="font-size:11px;color:#94a3b8;min-width:70px;">${esc(i.name.replace(/^gazette-/, "").replace(/\\.mp3$/, ""))}</span><audio controls preload="none" src="${esc(i.url)}" style="height:28px;max-width:340px;"></audio></div>`).join("") || '<span style="font-size:11px;color:#64748b;">no recorded issues yet — press 📻 Listen</span>';
+      } catch {}
     }
     async function refreshNews() {
       document.getElementById("newsStatus").textContent = "fetching headlines…";

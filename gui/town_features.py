@@ -607,6 +607,20 @@ def _load_constitution() -> dict[str, Any]:
     return data
 
 
+def constitution_summary() -> str:
+    """rev 23: one line of town law — rides the Corvus agenda and the GUI."""
+    data = _load_constitution()
+    arts = data.get("articles") or []
+    if not arts:
+        return ""
+    line = f"{len(arts)} articles in force"
+    amds = data.get("amendments") or []
+    if amds:
+        last = amds[-1]
+        line += f"; latest amendment ({last.get('date', '?')}): {str(last.get('text', ''))[:120]}"
+    return line
+
+
 class ConstitutionAmend(BaseModel):
     article: int = -1  # 0-based to replace an article; -1 appends a new one
     text: str
@@ -656,13 +670,17 @@ def take_snapshot() -> dict[str, Any]:
     if _rcon_enabled():
         rcon_command("save-off")
         rcon_command("save-all flush")
-        rcon_command("save-on")
         flushed = True
     out = SAVE_DIR / f"world-{date.today().isoformat()}.tar.gz"
-    r = subprocess.run(["tar", "czf", str(out), "-C", str(MC_SERVER_DIR), "world"],
-                       capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        raise HTTPException(status_code=500, detail=f"tar failed: {r.stderr[:200]}")
+    try:  # rev 23: save-on resumes only AFTER the tar is closed — Paper writing
+        # region files mid-archive would tear the snapshot.
+        r = subprocess.run(["tar", "czf", str(out), "-C", str(MC_SERVER_DIR), "world"],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise HTTPException(status_code=500, detail=f"tar failed: {r.stderr[:200]}")
+    finally:
+        if flushed:
+            rcon_command("save-on")
     return {"saved": out.name, "bytes": out.stat().st_size,
             "flushed": flushed, "pruned": _prune_saves()}
 
