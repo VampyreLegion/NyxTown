@@ -56,6 +56,11 @@
 #   log read + JSON gossip parser (live mindcraft 'params' shape + per-turn attribution);
 #   frontend span-all layout + XSS escaping; elena/julian seed models default to qwen4;
 #   MAX_LOADED_MODELS 4->3; TOWN_FREE_CONTAINERS scoped.
+# rev 15 (2026-12-30) — review follow-ups (Legion): Gazette headline dedup by
+#   normalised title (a feed's tracking query strings no longer double-list the
+#   same headline) + RSS raise_for_status before parsing; _proc_is_town_bot matches
+#   node/main.js by basename (absolute-path launches still detected); safeUrl regex
+#   backslash escaped so py_compile is warning-free.
 import asyncio
 import bisect
 import json
@@ -583,11 +588,12 @@ def _sh(cmd: list[str], input: str | None = None) -> str:
 def _proc_is_town_bot(pid: int) -> bool:
     """A town bot = a `node main.js` process whose cwd is MINDCRAFT_DIR. Verifying
     both means an unrelated `node main.js` from another checkout is never signalled
-    (rev 14)."""
+    (rev 14). argv is basename-matched (rev 15) so an absolute-path node launch
+    (e.g. /usr/bin/node) is still detected."""
     try:
         argv = [p for p in Path(f"/proc/{pid}/cmdline").read_bytes()
                 .decode("utf-8", "replace").split("\0") if p]
-        if len(argv) < 2 or argv[0] != "node" or argv[1] != "main.js":
+        if len(argv) < 2 or Path(argv[0]).name != "node" or Path(argv[1]).name != "main.js":
             return False
         return Path(os.readlink(f"/proc/{pid}/cwd")).resolve() == MINDCRAFT_DIR
     except OSError:
@@ -937,9 +943,10 @@ async def fetch_headlines_async(per_feed: int = 4) -> list[dict[str, str]]:
     """Pull today's headlines from the configured RSS feeds. Async httpx so a slow
     or hung feed never freezes the event loop (rev 14 — was urllib). Links are
     validated with _safe_http_url, titles sanitised, and the list deduped by
-    (normalised title, link)."""
+    normalised title (rev 15 — a feed's tracking query strings no longer let the
+    same headline through twice)."""
     out: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[str] = set()
     try:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
             for feed in _read_feeds():
@@ -948,6 +955,7 @@ async def fetch_headlines_async(per_feed: int = 4) -> list[dict[str, str]]:
                     continue
                 try:
                     r = await client.get(url, headers={"User-Agent": "NyxGazette/1.0"})
+                    r.raise_for_status()
                     root = ET.fromstring(r.text)
                 except Exception:
                     continue
@@ -956,7 +964,7 @@ async def fetch_headlines_async(per_feed: int = 4) -> list[dict[str, str]]:
                     link = _safe_http_url((it.findtext("link") or "").strip())
                     if not title:
                         continue
-                    key = (title.lower(), link)
+                    key = title.lower()
                     if key in seen:
                         continue
                     seen.add(key)
@@ -1655,7 +1663,7 @@ HTML_PAGE = """<!doctype html>
     function safeUrl(u) {
       // rev 14: only http(s) links become anchors; anything else renders as text.
       const s = String(u ?? "");
-      return /^https?:\/\//i.test(s) ? s : "";
+      return /^https?:\\/\\//i.test(s) ? s : "";
     }
 
     async function refreshWatch() {
