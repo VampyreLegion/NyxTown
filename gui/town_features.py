@@ -169,8 +169,15 @@ def _serialised(fn):
     return _locked
 
 
-def _mc_safe_str(s: str, limit: int = 240) -> str:
-    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(s or "")).strip()[:limit]
+def _mc_safe_str(s: str, limit: int = 240, keep_newlines: bool = False) -> str:
+    """rev 24b: keep_newlines preserves \\n (Written Book bodies need their
+    paragraph breaks — the old flat collapse turned a whole paper into one
+    paragraph); every other control char still becomes a space."""
+    if keep_newlines:
+        s = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]+", " ", str(s or ""))  # \\x0a survives
+    else:
+        s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(s or ""))
+    return s.strip()[:limit]
 
 
 # ── Optional pure-stdlib Minecraft RCON client ──────────────────────────────
@@ -382,7 +389,7 @@ def _written_book_give_cmd(entry: dict[str, Any], target_player: str = "VampyreL
     player = _safe_id(target_player)
     title = _mc_safe_str(entry.get("title", "Nyx Chronicle"), 32)
     author = _mc_safe_str(entry.get("author", "Corvus"), 32)
-    body = _mc_safe_str(entry.get("body", ""), 1000)
+    body = _mc_safe_str(entry.get("body", ""), 1000, keep_newlines=True)  # rev 24b
     pages = [body[i:i + 240] for i in range(0, max(1, len(body)), 240)][:10]
     page_json = ",".join(f'{{raw:{json.dumps(json.dumps({"text": pg}))}}}' for pg in pages)
     return (

@@ -160,6 +160,20 @@ def test_save_archive_audit(tmp_path):
         sv._validate_save_archive(corrupt)
 
 
+# ── rev 24b: the Written Book keeps its paragraph breaks + a fitting title ───
+def test_written_book_keeps_newlines_and_fits_title():
+    import town_features as tf
+    title = f"Nyx Gazette {date(2026, 12, 30).isoformat()}"
+    assert len(title) <= 32  # the old 35-char masthead clipped mid-word
+    cmd = tf._written_book_give_cmd({"title": title, "author": "Nyx Gazette",
+                                     "body": "line one\nline two\nline three"})
+    # the body survives into the command with its newline escapes intact — the
+    # command JSON-encodes twice, so the form on the wire is \\n (the old
+    # _mc_safe_str flattened the body to spaces before either encoding)
+    assert r"line one\\nline two\\nline three" in cmd
+    assert "line one line two" not in cmd
+
+
 # ── rev 22: constitution summary ─────────────────────────────────────────────
 def test_constitution_summary(monkeypatch, tmp_path):
     cfile = tmp_path / "constitution.json"

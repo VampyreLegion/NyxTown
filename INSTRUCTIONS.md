@@ -68,6 +68,9 @@ EnvironmentFile below — keep the two in sync.
 mkdir -p ~/nyx-mc-gui/news ~/nyx-mc-gui/static
 cp <repo>/gui/app.py          ~/nyx-mc-gui/app.py
 cp <repo>/gui/town_features.py ~/nyx-mc-gui/town_features.py
+cp <repo>/gui/town_gazette.py   ~/nyx-mc-gui/town_gazette.py    # rev 24 split
+cp <repo>/gui/town_saves.py     ~/nyx-mc-gui/town_saves.py      # rev 24 split
+cp <repo>/gui/town_watchdog.py  ~/nyx-mc-gui/town_watchdog.py   # rev 24 split
 cp <repo>/gui/static/features.js ~/nyx-mc-gui/static/features.js
 cp <repo>/gui/static/index.html  ~/nyx-mc-gui/static/index.html   # rev 23c split: app.py reads it at import
 cp <repo>/gui/requirements.txt ~/nyx-mc-gui/

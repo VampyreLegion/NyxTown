@@ -204,7 +204,9 @@
           if (confirm(`Restore the world to ${abtn.dataset.file}?${dayLine} The current world is kept as world.prev-*, and the town parks while it happens.`)) {
             toast("Restoring… the town is parked.");
             const res = await postJson(`/api/saves/${encodeURIComponent(abtn.dataset.file)}/restore`);
-            toast(`Restored ${res.restored}; bots pid ${res.bots_pid || "?"}`);
+            // rev 24b: a Paper boot that never answered RCON is surfaced, not swallowed.
+            toast(`Restored ${res.restored}; bots pid ${res.bots_pid || "?"}` +
+              (res.server_answered_rcon === false ? " — ⚠ Paper has not answered RCON yet (slow boot?)" : ""));
             render();
           }
         } else if (act === "amend") {

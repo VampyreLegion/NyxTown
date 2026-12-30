@@ -95,20 +95,28 @@ async def _festival_watch() -> None:
     live in the TOWN BRIEF; this is the celebration half."""
     from datetime import date
     today = date.today().isoformat()
+    marker = _festival_marker(today)
     fest = tf.festival_today()
-    if not fest or _festival_marker(today).exists():
+    if not fest or marker.exists():
         return
-    ok, _ = await asyncio.to_thread(tf.rcon_command, f'title @a title {{"text":"{fest}!","color":"gold"}}')
+    # rev 24b: json.dumps the components — an interpolated festival name with a
+    # quote (New Year's!) would break the hand-built JSON.
+    title = json.dumps({"text": f"{fest}!", "color": "gold"})
+    sub = json.dumps({"text": "The town celebrates — Corvus has the noticeboard", "color": "yellow"})
+    ok, _ = await asyncio.to_thread(tf.rcon_command, f"title @a title {title}")
     if ok:
-        await asyncio.to_thread(tf.rcon_command,
-                                f'title @a subtitle {{"text":"The town celebrates — Corvus has the noticeboard","color":"yellow"}}')
+        await asyncio.to_thread(tf.rcon_command, f"title @a subtitle {sub}")
         await asyncio.to_thread(tf.rcon_command, "playsound entity.firework_rocket.blast master @a ~ ~ ~ 1 1")
         try:
             tf._append_chronicle(fest, "the town celebrated in-game", category="festival")
         except Exception:
             pass
         _wd_event("festival", f"ringing the bells: {fest}")
-    _festival_marker(today).touch()
+        # rev 24b: mark celebrated ONLY once the bells actually rang — a single
+        # transient RCON error must not cancel the festival for the whole day —
+        # and mkdir first: a fresh install has no news/.
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
 
 
 async def _dusk_watch() -> None:
@@ -116,7 +124,8 @@ async def _dusk_watch() -> None:
     lanterns — once per day, only while the town is actually running."""
     from datetime import date
     today = date.today().isoformat()
-    if _dusk_marker(today).exists():
+    marker = _dusk_marker(today)
+    if marker.exists():
         return
     ok, out = await asyncio.to_thread(tf.rcon_command, "time query daytime")
     if not ok or not out:
@@ -125,11 +134,15 @@ async def _dusk_watch() -> None:
     if not m or not (12000 <= int(m.group(1)) <= 13400):
         return
     names = _active_bot_names()
-    if names:
-        await asyncio.to_thread(tf.rcon_command,
-                                f"msg {names[0]} dusk is falling — light the town lanterns, would you?")
+    if not names:  # rev 24b: nobody to nudge — keep the marker for a later tick
+        return
+    ok2, _ = await asyncio.to_thread(tf.rcon_command,
+                                     f"msg {names[0]} dusk is falling — light the town lanterns, would you?")
+    if not ok2:  # rev 24b: a failed whisper is not a sent nudge
+        return
     _wd_event("dusk", "lantern-lighting nudge sent")
-    _dusk_marker(today).touch()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
 
 
 async def idle_watchdog() -> None:

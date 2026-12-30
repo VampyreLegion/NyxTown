@@ -382,7 +382,9 @@ async def news_book(player: str = "VampyreLegion") -> dict[str, Any]:
         body += "\nFrom the town: " + town_txt[:300] + "\n"
     body += "\nOpen :8091 for the full paper, spoken aloud at seven."
     entry = {"id": f"gazette-{date.today().isoformat()}",
-             "title": f"The Nyx Gazette — {date.today().strftime('%B %d, %Y')}",
+             # rev 24b: 22 chars — "The Nyx Gazette — December 30, 2026" (35)
+             # was clipped mid-word by the 32-char title limit.
+             "title": f"Nyx Gazette {date.today().isoformat()}",
              "author": "Nyx Gazette",
              "body": body[:1000]}
     cmd = tf._written_book_give_cmd(entry, player)

@@ -218,6 +218,10 @@
           <button class="primary" onclick="publishNews()">📣 Publish to town</button>
           <button id="gazetteListenBtn" onclick="speakGazette()">📻 Listen</button>
           <button id="gazetteBookBtn" onclick="bookGazette()">📖 Book</button>
+          <select id="gazetteBookWho" title="Who receives the Written Book" style="padding:4px 6px;font-size:12px;border-radius:6px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;">
+            <option value="VampyreLegion">VampyreLegion</option>
+            <option value="Maia">Maia</option>
+          </select>
           <div id="gazetteIssues" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;"></div>
         </div>
         <span class="toast" id="newsToast"></span>
@@ -517,7 +521,9 @@
       if (btn) btn.disabled = true;
       setToast("Binding the paper into a Written Book...");
       try {
-        const res = await fetch("/api/news/book?player=VampyreLegion", { method: "POST" });
+        // rev 24b: the recipient is chosen in the UI — Maia reads it too.
+        const who = document.getElementById("gazetteBookWho");
+        const res = await fetch("/api/news/book?player=" + encodeURIComponent(who ? who.value : "VampyreLegion"), { method: "POST" });
         const data = await res.json();
         setToast(res.ok ? (data.sent ? "Written Book given — check your inventory!" : "Book prepared: " + (data.detail || "")) : (data.detail || "Book failed."));
       } catch { setToast("Book failed."); } finally { if (btn) btn.disabled = false; }

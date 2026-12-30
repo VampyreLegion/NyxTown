@@ -62,6 +62,29 @@ def test_every_route_mounted():
         assert must in paths, f"route missing: {must}"
 
 
+def test_init_contract():
+    """rev 24b: every dep a split module's init() binds must actually be set —
+    a typo in app.py's init calls would otherwise surface as a NameError deep
+    inside a request handler, at the worst moment."""
+    import app as appmod  # noqa: F401  (import runs the init() calls)
+    import town_gazette, town_saves, town_watchdog
+    for m, needed in [
+        (town_watchdog, ["load_all_profiles", "profile_path_for", "safe_slug",
+                          "_town_bot_pids", "_throne_check", "THRONEBLOCK",
+                          "bot_manager", "BOTS_DIR", "LOG_PATH"]),
+        (town_gazette, ["atomic_write_text", "_safe_http_url", "bot_manager",
+                         "gossip_fn", "SETTINGS_JS", "NEWS_DIR", "FEEDS_FILE",
+                         "SEEDS_FILE", "DEFAULT_FEEDS", "GAZETTE_START",
+                         "GAZETTE_END", "HEADLINES_JSON", "LATEST_MD",
+                         "HISTORY_DIR", "DREAMS_DIR", "COUNCIL_MD", "BOTS_DIR",
+                         "KOKORO_URL", "KOKORO_VOICE", "COUNCIL_NAMES",
+                         "load_all_profiles", "profile_path_for"]),
+        (town_saves, ["_guard_throne", "bot_manager", "_sh", "restart_bots"]),
+    ]:
+        missing = [n for n in needed if not hasattr(m, n)]
+        assert not missing, f"{m.__name__}: init() did not bind {missing}"
+
+
 def test_modules_importable_and_wired():
     """Each split module exposes a router; app.py mounted all three."""
     import app as appmod

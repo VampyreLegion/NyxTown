@@ -130,6 +130,11 @@
 #   dreams + council (town_gazette.py, now with the Written Book for joining
 #   players), world saves (town_saves.py, now with Save Preview). app.py owns
 #   the orchestration core + /api/health. Modules receive deps via init().
+# rev 24b (2026-12-30) — review polish: INSTRUCTIONS.md copies the three split
+#   modules; Written Book keeps its newlines (_mc_safe_str keep_newlines) and a
+#   22-char title; festival/dusk markers only on success + mkdir'd; player
+#   dropdown for the book; restore toast surfaces a slow RCON boot; init()
+#   contract + book regression tests.
 import asyncio
 import bisect
 import json
