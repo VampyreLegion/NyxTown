@@ -61,6 +61,12 @@
 #   same headline) + RSS raise_for_status before parsing; _proc_is_town_bot matches
 #   node/main.js by basename (absolute-path launches still detected); safeUrl regex
 #   backslash escaped so py_compile is warning-free.
+# rev 16 (2026-12-30) — review polish + policy (Legion): _kill_orphans pgrep now
+#   runs in a worker thread (asyncio.to_thread) so restarts never block the event
+#   loop; save_profile returns HTTP 400 on a bad ollama_url (no silent fallback);
+#   README corrected — the localhost claim now matches the real 0.0.0.0 Ollama
+#   bind (Super-LOOI / Astraea / Docker consume it) + the gemma4 figure is
+#   attributed to `ollama ps` (SIZE 1.4 GB, 100% GPU).
 import asyncio
 import bisect
 import json
@@ -248,14 +254,16 @@ class BotManager:
     async def _kill_orphans(self) -> None:
         """Bots from a PREVIOUS GUI instance outlive it (KillMode=process on the
         unit), so every restart must clear strays first — else villagers
-        double-spawn in the world. Only verified town bots are touched (rev 14)."""
-        for pid in _town_bot_pids():
+        double-spawn in the world. Only verified town bots are touched (rev 14);
+        the pgrep runs in a worker thread so restarts never block the loop
+        (rev 16)."""
+        for pid in await asyncio.to_thread(_town_bot_pids):
             self._terminate(pid, signal.SIGTERM)
         for _ in range(12):  # up to 6s to leave the world gracefully
             await asyncio.sleep(0.5)
-            if not _town_bot_pids():
+            if not await asyncio.to_thread(_town_bot_pids):
                 return
-        for pid in _town_bot_pids():
+        for pid in await asyncio.to_thread(_town_bot_pids):
             self._terminate(pid, signal.SIGKILL)
 
     async def stop(self) -> dict[str, Any]:
@@ -531,6 +539,12 @@ async def save_profile(name: str, payload: ProfilePayload) -> dict[str, Any]:
             except Exception:
                 existing = {}
 
+    raw_url = (payload.ollama_url or "").strip()
+    if raw_url and not _safe_http_url(raw_url):
+        raise HTTPException(
+            status_code=400,
+            detail="ollama_url must start with http:// or https://",
+        )
     ollama_url = _safe_http_url(payload.ollama_url) or OLLAMA_URL
     existing["name"] = payload.name.strip()
     existing["gender"] = payload.gender.strip()

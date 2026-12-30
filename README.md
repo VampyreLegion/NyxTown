@@ -1,6 +1,6 @@
 # NyxTown
 
-**An autonomous LLM village on Minecraft — rev 5 (2026-12-30)**
+**An autonomous LLM village on Minecraft — rev 6 (2026-12-30)**
 
 Nyx Town is a Minecraft world (Paper 1.21.1) inhabited by five LLM villagers who
 think, talk, build, govern, and read the news on their own. It runs on **Nyx**,
@@ -37,7 +37,8 @@ may agree, disagree, propose, refine, or refuse… goals belong to you."*
 
 - **qwen4:latest** (56.4B dense, Q4_K_M) — the four workers, via Ollama.
 - **gemma4:26b** (26B) — Corvus, via Ollama. A warm-voice socialite brain; the
-  smaller 26b keeps the town's memory footprint light (~1.4 GB resident).
+  smaller 26b keeps the town's memory footprint light (`ollama ps` reports
+  ~1.4 GB resident at 100% GPU).
 - **nomic-embed-text** — retrieval / embeddings for the few-shot example system.
 
 All three stay **resident** (`OLLAMA_KEEP_ALIVE=-1`) so the town never waits on
@@ -90,15 +91,18 @@ workers.
 ## Repo layout
 
 ```
-gui/app.py                  # the control GUI (FastAPI, rev 15)
+gui/app.py                  # the control GUI (FastAPI, rev 16)
 gui/requirements.txt        # Python deps for the control GUI
 gui/news/seeds.json         # user-seeded Gazette stories
 town/settings.js            # mindcraft game config (profiles, init_message, Gazette)
 town/profiles/*.json        # the five villager personas
 server/server.properties    # Paper 1.21.1 server config
+server/whitelist.json       # the six whitelisted names (bots + Legion)
 systemd/*.service           # mc-town-server + nyx-mc-gui units
 systemd/ollama/override.conf # the Ollama tuning drop-in (single source of truth)
 ```
 
-No passwords or keys are hardcoded anywhere — the server runs in offline mode
-and every service speaks to localhost.
+No passwords or keys are hardcoded anywhere — the server runs in offline mode,
+and every town service talks to Ollama over localhost (`127.0.0.1:11434`).
+Ollama itself binds `0.0.0.0:11434` on purpose: Nyx's firewall rules also let
+Super-LOOI's iPhone, Astraea, and the Docker containers reach it.

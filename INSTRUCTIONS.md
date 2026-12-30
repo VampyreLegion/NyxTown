@@ -1,6 +1,6 @@
 # NyxTown — Instructions
 
-**How to run the game and the interface — rev 3 (2026-12-30)**
+**How to run the game and the interface — rev 4 (2026-12-30)**
 
 ## What you need
 
@@ -57,7 +57,8 @@ cp <repo>/town/profiles/*.json  ~/mindcraft/town_profiles/
 
 Download **Paper 1.21.1** into `~/minecraft-town/server/paper.jar`, and the
 **Dynmap CE** plugin (webbukkit/dynmap) into `server/plugins/`. Copy
-`server/server.properties` into `~/minecraft-town/server/`.
+`server/server.properties` and `server/whitelist.json` into
+`~/minecraft-town/server/`.
 
 ### 4. Control GUI
 
