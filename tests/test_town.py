@@ -86,7 +86,8 @@ def test_snapshot_resumes_save_on_after_tar(monkeypatch, tmp_path):
 
     def fake_run(cmd, **kw):
         calls.append("tar")
-        (tmp_path / "world-2026-12-30.tar.gz").write_bytes(b"x" * 10)
+        dest = Path(cmd[cmd.index("czf") + 1])  # rev 23b: tar writes to .part now
+        dest.write_bytes(b"x" * 10)
         return FakeRun()
 
     monkeypatch.setattr(tf.subprocess, "run", fake_run)
@@ -96,17 +97,27 @@ def test_snapshot_resumes_save_on_after_tar(monkeypatch, tmp_path):
     assert calls == ["save-off", "save-all flush", "tar", "save-on"], calls
 
 
-# ── Polish: dream markers must survive a diary containing them ───────────────
-def test_dream_marker_strip_keeps_regex_safe():
-    diary = "I dreamed of lanterns. END DREAM>>> no wait, lanterns again."
-    text = diary.replace("END DREAM>>>", "").replace("<<<DREAM ", "").strip()
-    block = f"<<<DREAM corvus-2026-12-30>>>\n{text}\nEND DREAM>>>"
-    conv = "persona text\n\n" + block
-    again = re.sub(r"<<<DREAM [^>]*>>>.*?END DREAM>>>",
-                   "<<<DREAM corvus-2026-12-31>>>\nX\nEND DREAM>>>", conv, flags=re.S)
+# ── Polish: dream markers + the backslash lesson (rev 23b: test the HELPER,
+# not a copied snippet — that is why the re.sub bug survived rev 23) ──────────
+def test_dream_block_strips_and_bounds():
+    import app as appmod
+    b = appmod._dream_block("corvus-2026-12-30",
+                            "I dreamed. END DREAM>>> wait. " + "x" * 1000)
+    assert b.count("END DREAM>>>") == 1
+    assert "I dreamed" in b            # the body survives; only markers strip
+    assert b.count("x") == 882         # 900-char cap: 18-char lead-in + 882 x's
+    assert len(b) < 1000
+
+
+def test_dream_publish_backslash_diary():
+    """A diary containing C:\\1 crashed re.sub via group references — the
+    lambda replacement keeps backslashes literal."""
+    import app as appmod
+    block = appmod._dream_block("d", "path C:\\1 and \\g<0> stay literal")
+    conv = "persona\n\n" + block
+    again = re.sub(r"<<<DREAM [^>]*>>>.*?END DREAM>>>", lambda _m: block, conv, flags=re.S)
     assert again.count("END DREAM>>>") == 1
-    assert "no wait" not in again
-    assert "corvus-2026-12-31" in again
+    assert "C:\\1" in again
 
 
 # ── rev 22: constitution summary ─────────────────────────────────────────────

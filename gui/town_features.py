@@ -668,16 +668,19 @@ def take_snapshot() -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"world dir missing: {WORLD_DIR}")
     flushed = False
     if _rcon_enabled():
-        rcon_command("save-off")
-        rcon_command("save-all flush")
-        flushed = True
+        ok_off, _ = rcon_command("save-off")
+        if ok_off:  # rev 23b: don't claim a flush that never started
+            rcon_command("save-all flush")
+            flushed = True
     out = SAVE_DIR / f"world-{date.today().isoformat()}.tar.gz"
+    tmp = out.with_name(out.name + ".part")
     try:  # rev 23: save-on resumes only AFTER the tar is closed — Paper writing
         # region files mid-archive would tear the snapshot.
-        r = subprocess.run(["tar", "czf", str(out), "-C", str(MC_SERVER_DIR), "world"],
+        r = subprocess.run(["tar", "czf", str(tmp), "-C", str(MC_SERVER_DIR), "world"],
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
             raise HTTPException(status_code=500, detail=f"tar failed: {r.stderr[:200]}")
+        os.replace(tmp, out)  # rev 23b: an earlier same-day snapshot survives a failed tar
     finally:
         if flushed:
             rcon_command("save-on")

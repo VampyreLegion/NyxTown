@@ -128,7 +128,7 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import date
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import httpx
@@ -963,6 +963,14 @@ def _latest_diary(name: str) -> Path | None:
     return None
 
 
+def _dream_block(stem: str, text: str) -> str:
+    """One diary block (rev 23b): marker words stripped, bounded to 900 chars.
+    Shared by dream_publish AND the tests — the copied-snippet test is why the
+    backslash bug survived rev 23."""
+    clean = text.replace("END DREAM>>>", "").replace("<<<DREAM ", "").strip()
+    return f"<<<DREAM {stem}>>>\n{clean[:900]}\nEND DREAM>>>"
+
+
 @app.get("/api/dreams")
 async def list_dreams() -> dict[str, Any]:
     files = sorted((p.name for p in DREAMS_DIR.glob("*-*.md") if p.is_file()), reverse=True) if DREAMS_DIR.exists() else []
@@ -983,14 +991,12 @@ async def dream_publish() -> dict[str, Any]:
             continue
         p = profile_path_for(profile["slug"])
         data = json.loads(p.read_text(encoding="utf-8"))
-        text = diary.read_text(encoding="utf-8").strip()
-        # rev 23: a diary containing the literal marker words must not break the
-        # idempotent replacement regex.
-        text = text.replace("END DREAM>>>", "").replace("<<<DREAM ", "").strip()
-        block = f"<<<DREAM {diary.stem}>>>\n{text[:900]}\nEND DREAM>>>"
+        block = _dream_block(diary.stem, diary.read_text(encoding="utf-8"))
         conv = data.get("conversing", "")
         if "<<<DREAM " in conv:
-            conv = re.sub(r"<<<DREAM [^>]*>>>.*?END DREAM>>>", block, conv, flags=re.S)
+            # rev 23b: lambda replacement — a diary containing backslashes
+            # ("C:\1") would otherwise break re.sub's group references.
+            conv = re.sub(r"<<<DREAM [^>]*>>>.*?END DREAM>>>", lambda _m: block, conv, flags=re.S)
         else:
             conv = conv.rstrip() + "\n\n" + block
         data["conversing"] = conv
@@ -1041,15 +1047,28 @@ async def restore_save(fname: str) -> dict[str, Any]:
     swap the world dir (the previous one survives as world.prev-*), restart both.
     Destructive only to the live world — the tar itself never mutates."""
     p = town_features.SAVE_DIR / Path(fname).name
-    if not p.name.endswith(".tar.gz") or not p.exists():
+    if (not p.name.endswith(".tar.gz") or not p.exists()
+            or not p.resolve().is_relative_to(town_features.SAVE_DIR.resolve())):
         raise HTTPException(status_code=404, detail="No such save")
     await _guard_throne()  # rev 23: guard FIRST — a 409 must not park a healthy town
     await bot_manager.stop()
 
     def _validate() -> None:
-        r = subprocess.run(["tar", "tzf", str(p)], capture_output=True, text=True, timeout=120)
-        if r.returncode != 0 or not r.stdout.strip():
-            raise HTTPException(status_code=500, detail=f"corrupt archive: {r.stderr[:160]}")
+        """rev 23b: a tarfile audit — the tar CLI's exit code proves none of this.
+        No ../ escapes, no absolute paths, no link entries, and a world/ inside."""
+        import tarfile
+        with tarfile.open(p, "r:gz") as tar:
+            members = tar.getmembers()
+        if not members:
+            raise HTTPException(status_code=500, detail="empty archive")
+        for m in members:
+            parts = PurePosixPath(m.name).parts
+            if m.name.startswith("/") or not parts or parts[0] == "..":
+                raise HTTPException(status_code=500, detail=f"unsafe path: {m.name}")
+            if m.issym() or m.islnk():
+                raise HTTPException(status_code=500, detail=f"link entry: {m.name}")
+        if not any(m.name == "world" or m.name.startswith("world/") for m in members):
+            raise HTTPException(status_code=500, detail="no world/ in archive")
 
     await asyncio.to_thread(_validate)  # rev 23: verify before the world is touched
     await asyncio.to_thread(_sh, ["sudo", "systemctl", "stop", "mc-town-server"])
@@ -1062,20 +1081,32 @@ async def restore_save(fname: str) -> dict[str, Any]:
     def _swap() -> None:
         if world.exists():
             world.rename(prev)
-        _sh(["tar", "xzf", str(p), "-C", str(server_dir)])
+        # rev 23b: rc-checked with a 600s budget (the _sh helper gave 90s and
+        # swallowed everything); on failure the previous world comes straight
+        # back — Paper must never boot without a world.
+        r = subprocess.run(["tar", "xzf", str(p), "-C", str(server_dir)],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            if prev.exists() and not world.exists():
+                prev.rename(world)
+            raise HTTPException(status_code=500, detail=f"extract failed: {r.stderr[:200]}")
 
     await asyncio.to_thread(_swap)
     await asyncio.to_thread(_sh, ["sudo", "systemctl", "start", "mc-town-server"])
     # rev 23: wait for Paper to answer RCON instead of a blind sleep(25).
+    # rev 23b: a boot that never answers is REPORTED, not swallowed.
+    server_answered = False
     for _ in range(20):
         ok, _out = await asyncio.to_thread(town_features.rcon_command, "list")
         if ok:
+            server_answered = True
             break
         await asyncio.sleep(3)
     restart = await restart_bots()
     return {"restored": p.name,
             "previous": prev.name if prev.exists() else None,
-            "bots_pid": restart.get("pid")}
+            "bots_pid": restart.get("pid"),
+            "server_answered_rcon": server_answered}
 
 
 @app.get("/api/server/logs")
@@ -1515,10 +1546,15 @@ async def news_speak() -> dict[str, Any]:
             r.raise_for_status()
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Kokoro unreachable: {exc}") from exc
+    NEWS_DIR.mkdir(parents=True, exist_ok=True)  # rev 23b: speak must not depend on publish
     out = NEWS_DIR / f"gazette-{date.today().isoformat()}.mp3"
     tmp = out.with_name(out.name + ".part")  # rev 23: atomic — no half-written issues
-    tmp.write_bytes(r.content)
-    os.replace(tmp, out)
+    try:
+        tmp.write_bytes(r.content)
+        os.replace(tmp, out)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return {"saved": str(out.name), "bytes": len(r.content),
             "url": f"/api/news/speak/{out.name}", "chars": len(text)}
 
@@ -1549,8 +1585,9 @@ async def news_publish() -> dict[str, Any]:
     # self-prompt isn't mid-flight when the goal changes underneath it.
     await bot_manager.stop()
     result = await publish_news()
-    # launching the game => standbys yield their memory (idempotent)
-    result["town_mode"] = await asyncio.to_thread(town_down)
+    # rev 23b: town_down lives in restart_bots (after the throne guard) — running
+    # it here doubled the standby eviction and fired even when a 409 deferred
+    # the re-seat.
     return result
 
 
@@ -1760,6 +1797,7 @@ HTML_PAGE = """<!doctype html>
       <span class="pill" id="slotsStatus">Slots: 0 / 3</span>
       <span class="pill" id="townModeStatus">Town mode: off</span>
       <span class="pill" id="watchdogStatus">Watchdog: —</span>
+      <span id="watchdogEvents" style="display:inline-flex;gap:4px;flex-wrap:wrap;margin-left:6px;"></span>
       <button onclick="toggleTownMode()">Town Mode</button>
       <button class="primary" onclick="restartBots()">Restart Bots</button>
       <button onclick="stopBots()">Stop Bots</button>
@@ -2119,7 +2157,11 @@ HTML_PAGE = """<!doctype html>
         if (el) {
           const h = wd.health || {};  // rev 23: players + TPS from RCON
           el.textContent = `Watchdog: ${String(wd.last_report || "—").slice(0, 44)}` +
-            (h.players != null ? ` · 👥 ${h.players}/${h.max ?? "?"}${h.tps ? ` · ⚙ ${h.tps} TPS` : ""}` : "");
+            (h.players != null ? ` · 👥 ${h.players}/${h.max ?? "?"}${h.tps != null ? ` · ⚙ ${h.tps} TPS` : ""}` : "");  // rev 23b: tps 0 must render
+          const evEl = document.getElementById("watchdogEvents");  // rev 23b: the timeline, seen
+          if (evEl) evEl.innerHTML = (wd.events || []).slice(-6).reverse().map(e =>
+            `<span class="chip" style="font-size:10px;">${esc(e.ts)} ${esc(e.kind)}: ${esc(e.detail)}</span>`).join(" ")
+            || '<span class="chip" style="font-size:10px;">no events yet</span>';
         }
       } catch {}
       const grid = document.getElementById("watchGrid");
@@ -2194,11 +2236,17 @@ HTML_PAGE = """<!doctype html>
       // rev 22b: publish only BAKES the paper — the running bots must be re-seated
       // to actually receive it. restart-bots is throne-guarded: a 409 parks the
       // town under a heavy pack and the toast says so.
+      let deferred = "";
       try {
         const rr = await fetch("/api/server/restart-bots", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-        if (!rr.ok) { const rd = await rr.json(); document.getElementById("newsToast").textContent = "published — re-seat deferred: " + (rd.detail || rr.status); }
+        if (!rr.ok) {
+          let detail = String(rr.status);
+          try { const rd = await rr.json(); detail = rd.detail || detail; } catch {}  // rev 23b: a non-JSON body must not crash the toast
+          deferred = "published — re-seat deferred: " + detail;
+        }
       } catch {}
-      document.getElementById("newsToast").textContent = "published — the Gazette is in the village 📣";
+      // rev 23b: the deferral toast must NOT be overwritten by the happy path.
+      document.getElementById("newsToast").textContent = deferred || "published — the Gazette is in the village 📣";
       setTimeout(() => { document.getElementById("newsToast").textContent = ""; }, 6000);
       refreshAll();
       setTimeout(loadNews, 3000);
