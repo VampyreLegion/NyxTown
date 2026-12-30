@@ -1,0 +1,9 @@
+# runtime-generated — rebuilt on publish / poll, not source
+news/latest.md
+news/headlines.json
+news/history/
+town_mode.json
+
+# python
+__pycache__/
+*.pyc

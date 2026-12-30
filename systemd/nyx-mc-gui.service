@@ -1,0 +1,21 @@
+# /etc/systemd/system/nyx-mc-gui.service
+[Unit]
+Description=Nyx Minecraft Town GUI (persona & model control, port 8091)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=legion
+WorkingDirectory=/home/legion/nyx-mc-gui
+Environment=MC_TOWN_GUI_PORT=8091
+Environment=OLLAMA_MAX_LOADED_MODELS=4
+Environment=MINDSERVER_HOST=0.0.0.0
+# Bots (node main.js) are children of this GUI but must SURVIVE GUI restarts:
+# KillMode=process signals only the python main, never the node cgroup.
+KillMode=process
+ExecStart=/usr/bin/python3 /home/legion/nyx-mc-gui/app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
