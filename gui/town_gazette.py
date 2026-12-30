@@ -20,6 +20,15 @@ import xml.etree.ElementTree as ET
 import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
+
+# rev 34: module-level fallbacks for init()-injected deps, so the module is
+# importable and testable standalone (app.py's init() overrides these via
+# globals().update(deps)). Without them, a bare `import town_gazette` leaves
+# these undefined until init() runs.
+DREAMS_DIR: Path = Path("/tmp/nyx-dreams-fallback")
+COUNCIL_NAMES: list[str] = []
+GAZETTE_START = "<<<GAZETTE"
+GAZETTE_END = "END GAZETTE>>>"
 from pydantic import BaseModel
 
 import town_features as tf

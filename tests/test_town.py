@@ -784,7 +784,8 @@ def test_affinity_decay_bump_and_reading(monkeypatch, tmp_path):
     dreams.mkdir()
     (dreams / "corvus-2026-12-30.md").write_text("I proposed the Town Center.\nRowan hauled logs.", encoding="utf-8")
     (dreams / "mira-2026-12-30.md").write_text("I built the frame. Elena gossiped about lanterns.", encoding="utf-8")
-    monkeypatch.setattr(tg, "DREAMS_DIR", dreams)
+    monkeypatch.setattr(tg, "DREAMS_DIR", dreams, raising=False)
+    monkeypatch.setattr(tg, "COUNCIL_NAMES", ["Corvus", "Mira"], raising=False)
     voices = tg._dream_voices()
     assert "Corvus:" in voices and "Mira:" in voices
     assert "Town Center" in voices and "lanterns" in voices
@@ -794,6 +795,53 @@ def test_affinity_decay_bump_and_reading(monkeypatch, tmp_path):
     brief = tf2.build_prompt_addendum()
     assert "LAST NIGHT'S DREAMS" in brief and "Corvus:" in brief
     assert "BONDS" in brief and "Corvus~Mira" in brief
+
+
+def test_decay_clock_accumulates_and_contact_resets(monkeypatch, tmp_path):
+    """rev 34: the review caught two more _decay_edges bugs —
+    (c) a sub-point gap must not reset the clock before a full point
+    accumulates (daily syncs used to freeze a +12 bond forever), and
+    (d) a fresh contact must restart the clock (the newer of decayed_at /
+    updated_at always wins)."""
+    import town_features as tf2
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(tf2, "RELATIONSHIPS_FILE", tmp_path / "rel.json")
+
+    def iso(days_ago: int) -> str:
+        return (datetime.now(timezone.utc)
+                - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # (c) accumulation: 5 days of silence is int(5 * 0.10) = 0 points —
+    # the clock must stay UNSTAMPED so the gap keeps accumulating.
+    edges = {"Corvus <-> Mira": {"a": "Corvus", "b": "Mira", "score": 12,
+                                 "count": 3, "updated_at": iso(5)}}
+    assert tf2._decay_edges(edges) is False
+    assert "decayed_at" not in edges["Corvus <-> Mira"]
+    # 7 more days pass (12 total): int(12 * 0.10) = 1 point — NOW it decays,
+    # and the clock is stamped only because warmth actually cooled.
+    edges["Corvus <-> Mira"]["updated_at"] = iso(12)
+    assert tf2._decay_edges(edges) is True
+    assert edges["Corvus <-> Mira"]["score"] == 11
+    assert edges["Corvus <-> Mira"]["decayed_at"]
+
+    # (d) contact restarts the clock: decayed_at is 30 days old but
+    # updated_at is now — the bond must NOT decay.
+    fresh = {"Corvus <-> Mira": {"a": "Corvus", "b": "Mira", "score": 12,
+                                 "count": 3, "updated_at": iso(0),
+                                 "decayed_at": iso(30)}}
+    assert tf2._decay_edges(fresh) is False
+    assert fresh["Corvus <-> Mira"]["score"] == 12
+
+    # ...and bump_affinity really does restart it through the file round-trip
+    tf2._write_json(tf2.RELATIONSHIPS_FILE, {"edges": {
+        "Corvus <-> Mira": {"a": "Corvus", "b": "Mira", "score": 12, "count": 3,
+                            "updated_at": iso(30), "decayed_at": iso(30)}},
+        "seen_hashes": []})
+    e = tf2.bump_affinity("Corvus", "Mira", 2, "a kindness")
+    assert e["score"] == 14
+    edges2 = tf2._read_json(tf2.RELATIONSHIPS_FILE, {})["edges"]
+    assert tf2._decay_edges(edges2) is False  # updated_at = now wins
+    assert edges2["Corvus <-> Mira"]["score"] == 14
 
 
 def test_deliver_race_locked_check(monkeypatch, tmp_path):

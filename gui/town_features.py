@@ -509,37 +509,52 @@ AFFINITY_DECAY = 0.10  # rev 32: points of warmth lost per untouched day
 
 def _decay_edges(edges: dict[str, Any]) -> bool:
     """rev 32: affinity EVOLVES — an edge not touched for a full day loses
-    AFFINITY_DECAY points per day of silence. rev 33: two fixes the review
-    caught — (a) only POSITIVE warmth decays (silence cools a friendship
-    back toward neutral; it never deepens a quarrel), and (b) decay is
-    measured from `decayed_at` when present, so calling sync several times
-    in one day cannot double-decay the same gap. Returns True when anything
-    actually moved (so the caller can skip a pointless write)."""
+    AFFINITY_DECAY points per day of silence. rev 33: only POSITIVE warmth
+    decays (silence cools a friendship back toward neutral; it never
+    deepens a quarrel). rev 34: the review caught two more — (c) the decay
+    clock is stamped ONLY when a decay actually ran, so a sub-point gap
+    (int(days * 0.10) == 0 for gaps under 10 days) can no longer reset the
+    clock before a full point accumulates; daily syncs used to freeze a
+    +12 bond at +12 forever. (d) the gap is measured from whichever clock
+    is NEWER — decayed_at or updated_at — so a fresh contact (a bump, a
+    gossip line) always restarts the clock cleanly, and a decay that
+    already consumed the gap is never double-counted. Returns True when
+    anything actually moved (so the caller can skip a pointless write)."""
     now = datetime.now(timezone.utc)
     moved = False
     for edge in edges.values():
-        since = edge.get("decayed_at") or edge.get("updated_at", "")
-        if not since:
+        # rev 34: parse BOTH clocks and measure from the newer one — a
+        # fresh contact beats a stale decay stamp, and vice versa.
+        stamps: list[datetime] = []
+        for key in ("decayed_at", "updated_at"):
+            s = edge.get(key, "")
+            if not s:
+                continue
+            try:
+                stamps.append(datetime.strptime(
+                    s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc))
+            except ValueError:
+                continue
+        if not stamps:
             continue
-        try:
-            last = datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        except ValueError:
-            continue
+        last = max(stamps)
         days = (now - last).total_seconds() / 86400.0
         if days < 1.0:
             continue
         score = int(edge.get("score", 0))
         if score <= 0:
             # rev 33: a neutral or strained bond does not decay on silence —
-            # rev 32's min(score, days*decay) sent negatives straight to 0.
-            edge["decayed_at"] = _now_iso()
+            # rev 34: and no clock stamp either; decayed_at means "the last
+            # time decay actually consumed time", nothing else.
             continue
         lost = min(score, int(days * AFFINITY_DECAY))
         if lost:
             edge["score"] = score - lost
             edge["mood"] = _mood_label(edge["score"])
+            # rev 34: INSIDE the branch — the clock only moves when warmth
+            # actually cooled, so partial gaps accumulate across syncs.
+            edge["decayed_at"] = _now_iso()
             moved = True
-        edge["decayed_at"] = _now_iso()  # rev 33: the decay clock, not updated_at
     return moved
 
 
