@@ -98,6 +98,15 @@
 #   villager's diary into its profile conversing between <<<DREAM …>>>
 #   markers (idempotent) so the town wakes remembering yesterday —
 #   reflection memory WITHOUT residency cost.
+# rev 22 (2026-12-30) — permanence + seasons (Legion's features 7, 10):
+#   Town Saves — POST /api/saves/snapshot (RCON save-off/flush/on -> tar.gz to
+#   /media/Nyx_256/backups/nyxtown, 14 dailies + 8 weeklies kept), GET /api/saves,
+#   POST /api/saves/{f}/restore (park town, stop server, world swap keeping
+#   world.prev-*); 03:30 cron script job takes the snapshot nightly.
+#   Seasons — season_today()/festival_today() feed the TOWN BRIEF and the
+#   paper's noticeboard (First Snow, New Year, Midsummer, Harvest, Equinox);
+#   town_data/constitution.json — seven seeded articles, GET /api/constitution,
+#   POST /api/constitution/amend (Corvus may amend by council; chronicle + law).
 import asyncio
 import bisect
 import json
@@ -991,6 +1000,38 @@ async def stop_bots() -> dict[str, Any]:
     return await bot_manager.stop()
 
 
+@app.post("/api/saves/{fname}/restore")
+async def restore_save(fname: str) -> dict[str, Any]:
+    """Roll the world back to a save (rev 22): park the town, stop the server,
+    swap the world dir (the previous one survives as world.prev-*), restart both.
+    Destructive only to the live world — the tar itself never mutates."""
+    p = town_features.SAVE_DIR / Path(fname).name
+    if not p.name.endswith(".tar.gz") or not p.exists():
+        raise HTTPException(status_code=404, detail="No such save")
+    await bot_manager.stop()
+    await _guard_throne()
+    await asyncio.to_thread(_sh, ["sudo", "systemctl", "stop", "mc-town-server"])
+    await asyncio.sleep(3)
+    world = town_features.WORLD_DIR
+    server_dir = town_features.MC_SERVER_DIR
+    prev = world.with_name(f"world.prev-{date.today().isoformat()}")
+
+    def _swap() -> None:
+        if world.exists():
+            if prev.exists():
+                _sh(["sudo", "rm", "-rf", str(prev)])
+            world.rename(prev)
+        _sh(["tar", "xzf", str(p), "-C", str(server_dir)])
+
+    await asyncio.to_thread(_swap)
+    await asyncio.to_thread(_sh, ["sudo", "systemctl", "start", "mc-town-server"])
+    await asyncio.sleep(25)  # Paper verifies/regenerates the world before bots join
+    restart = await restart_bots()
+    return {"restored": p.name,
+            "previous": prev.name if prev.exists() else None,
+            "bots_pid": restart.get("pid")}
+
+
 @app.get("/api/server/logs")
 async def server_logs(lines: int = 100) -> dict[str, Any]:
     lines = max(10, min(lines, 500))
@@ -1231,9 +1272,13 @@ def _build_paper(headlines: list[dict[str, str]], seeds: list[dict[str, str]]) -
             lines.append(f"- {_sanitize_gazette(s.get('story', ''))} — *seeded by {s.get('by', 'Legion')} on {s.get('date', '')}*")
     else:
         lines.append("- *(no stories seeded yet — the alderman awaits)*")
+    season = town_features.season_today()  # rev 22 feature 7
+    fest = town_features.festival_today()
+    season_line = f"Season: {season}" + (f" \u2014 {fest}!" if fest else "")
     lines += ["", "## Town noticeboard", "",
               "Corvus reads this paper at the town council. Headlines seed projects;",
-              "seeded stories become the town's own. Publish to deliver it to the village.", ""]
+              "seeded stories become the town's own. Publish to deliver it to the village.",
+              season_line, ""]
     return "\n".join(lines)
 
 
@@ -2063,6 +2108,13 @@ HTML_PAGE = """<!doctype html>
     async function publishNews() {
       document.getElementById("newsStatus").textContent = "publishing + reseating the town…";
       try { await fetch("/api/news/publish", { method: "POST" }); } catch {}
+      // rev 22b: publish only BAKES the paper — the running bots must be re-seated
+      // to actually receive it. restart-bots is throne-guarded: a 409 parks the
+      // town under a heavy pack and the toast says so.
+      try {
+        const rr = await fetch("/api/server/restart-bots", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (!rr.ok) { const rd = await rr.json(); document.getElementById("newsToast").textContent = "published — re-seat deferred: " + (rd.detail || rr.status); }
+      } catch {}
       document.getElementById("newsToast").textContent = "published — the Gazette is in the village 📣";
       setTimeout(() => { document.getElementById("newsToast").textContent = ""; }, 6000);
       refreshAll();

@@ -30,9 +30,10 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import tempfile
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -41,6 +42,12 @@ from pydantic import BaseModel, Field
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.getenv("TOWN_DATA_DIR", str(APP_DIR / "town_data"))).resolve()
+# Town Saves (rev 22): the world's home and its cold-storage backup dir.
+WORLD_DIR = Path(os.getenv("MC_TOWN_WORLD", str(Path.home() / "minecraft-town/server/world"))).resolve()
+MC_SERVER_DIR = WORLD_DIR.parent
+SAVE_DIR = Path(os.getenv("MC_TOWN_SAVE_DIR", "/media/Nyx_256/backups/nyxtown"))
+SAVE_KEEP_DAILY = 14
+SAVE_KEEP_WEEKLY = 8
 NEWS_HISTORY_DIR = Path(os.getenv("TOWN_HISTORY_DIR", str(APP_DIR / "news" / "history"))).resolve()
 MINDCRAFT_DIR = Path(os.getenv("MINDCRAFT_DIR", str(Path.home() / "mindcraft"))).resolve()
 BOTS_DIR = MINDCRAFT_DIR / "bots"
@@ -544,6 +551,122 @@ def honour(text: str, subtitle: str = "\u2014 recorded by the Nyx Gazette \u2014
     return {"sent": total > 0 and sent == total, "sent_count": sent, "commands": total}
 
 
+# ── Seasons (rev 22, feature 7) ──────────────────────────────────────────────
+def season_today() -> str:
+    """Rochester seasons — the town shares the sky with its mayor."""
+    m, d = date.today().month, date.today().day
+    if (m == 12 and d >= 21) or m in (1, 2) or (m == 3 and d <= 20):
+        return "winter"
+    if m in (3, 4, 5) or (m == 6 and d <= 20):
+        return "spring"
+    if m in (6, 7, 8) or (m == 9 and d <= 21):
+        return "summer"
+    return "autumn"
+
+
+FESTIVALS: list[tuple[str, tuple[int, int], tuple[int, int]]] = [
+    ("the Feast of First Snow", (11, 20), (12, 5)),
+    ("New Year's Eve", (12, 30), (1, 1)),
+    ("the Midsummer Market", (6, 20), (6, 22)),
+    ("the Harvest Fair", (9, 21), (9, 24)),
+    ("the Spring Equinox", (3, 19), (3, 21)),
+]
+
+
+def festival_today() -> str:
+    today = date.today()
+    for name, (m1, d1), (m2, d2) in FESTIVALS:
+        wraps = m2 < m1  # New Year's spans the year boundary
+        a, b = date(today.year, m1, d1), date(today.year, m2, d2)
+        if (today >= a or today <= b) if wraps else (a <= today <= b):
+            return name
+    return ""
+
+
+# ── The Constitution (rev 22, feature 7) ─────────────────────────────────────
+CONSTITUTION_FILE = DATA_DIR / "constitution.json"
+DEFAULT_CONSTITUTION: dict[str, Any] = {
+    "title": "The Constitution of Nyx Town",
+    "articles": [
+        "Every headline may seed a project. The council assigns it; the town builds it.",
+        "Mira builds, Rowan hauls, Elena feeds, Julian scouts and tells. Corvus presides.",
+        "A project is done when its builder declares it and the alderman records it in the chronicle.",
+        "Disagreements are settled by council vote. The majority carries the mandate.",
+        "The giants' gifts are sacred. A chest opened by a giant is shared by the town.",
+        "The alderman may amend this paper by council. Every amendment is read aloud in the Gazette.",
+        "Every villager keeps one goal alive. A stalled loop is a question, not a failure.",
+    ],
+    "amendments": [],
+}
+
+
+def _load_constitution() -> dict[str, Any]:
+    data = _read_json(CONSTITUTION_FILE, DEFAULT_CONSTITUTION)
+    if not data.get("articles"):
+        data = dict(DEFAULT_CONSTITUTION)
+    return data
+
+
+class ConstitutionAmend(BaseModel):
+    article: int = -1  # 0-based to replace an article; -1 appends a new one
+    text: str
+    by: str = "Corvus"
+
+
+# ── Town Saves (rev 22, feature 10) ──────────────────────────────────────────
+def _prune_saves() -> list[str]:
+    """Keep SAVE_KEEP_DAILY dailies plus the oldest save of each of the last
+    SAVE_KEEP_WEEKLY weeks; delete everything else."""
+    files = sorted(SAVE_DIR.glob("world-*.tar.gz"))
+    dated: list[tuple[date, Path]] = []
+    for f in files:
+        m = re.match(r"world-(\d{4}-\d{2}-\d{2})\.tar\.gz$", f.name)
+        if m:
+            try:
+                dated.append((date.fromisoformat(m.group(1)), f))
+            except ValueError:
+                pass
+    keep: set[Path] = set()
+    cutoff = date.today() - timedelta(days=SAVE_KEEP_DAILY)
+    for fd, f in dated:
+        if fd >= cutoff:
+            keep.add(f)
+    week_first: dict[tuple[int, int], Path] = {}
+    for fd, f in dated:  # dated is oldest-first
+        week_first.setdefault(fd.isocalendar()[:2], f)
+    for f in list(week_first.values())[-SAVE_KEEP_WEEKLY:]:
+        keep.add(f)
+    pruned = []
+    for f in files:
+        if f not in keep:
+            try:
+                f.unlink()
+                pruned.append(f.name)
+            except Exception:
+                pass
+    return sorted(pruned)
+
+
+def take_snapshot() -> dict[str, Any]:
+    """Flush the world through RCON, tar it to cold storage, prune the old ones."""
+    SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    if not WORLD_DIR.exists():
+        raise HTTPException(status_code=500, detail=f"world dir missing: {WORLD_DIR}")
+    flushed = False
+    if _rcon_enabled():
+        rcon_command("save-off")
+        rcon_command("save-all flush")
+        rcon_command("save-on")
+        flushed = True
+    out = SAVE_DIR / f"world-{date.today().isoformat()}.tar.gz"
+    r = subprocess.run(["tar", "czf", str(out), "-C", str(MC_SERVER_DIR), "world"],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise HTTPException(status_code=500, detail=f"tar failed: {r.stderr[:200]}")
+    return {"saved": out.name, "bytes": out.stat().st_size,
+            "flushed": flushed, "pruned": _prune_saves()}
+
+
 def _skill_roots() -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
     if BOTS_DIR.exists():
@@ -671,11 +794,67 @@ def build_prompt_addendum() -> str:
     giants = giants_watch()  # rev 20 feature 3
     if giants:
         parts.append("GIANTS WATCH: " + "; ".join(giants))
+    season = season_today()  # rev 22 feature 7
+    fest = festival_today()
+    parts.append(f"SEASON: {season}" + (f" — today is {fest}" if fest else ""))
     return " | ".join(parts)
 
 
 # ── FastAPI Router ──────────────────────────────────────────────────────────
 router = APIRouter()
+
+
+@router.get("/api/saves")
+async def get_saves() -> dict[str, Any]:
+    files = sorted(SAVE_DIR.glob("world-*.tar.gz"), reverse=True) if SAVE_DIR.exists() else []
+    saves = []
+    for f in files[:40]:
+        m = re.match(r"world-(\d{4}-\d{2}-\d{2})\.tar\.gz$", f.name)
+        saves.append({"name": f.name, "bytes": f.stat().st_size,
+                      "date": m.group(1) if m else ""})
+    return {"save_dir": str(SAVE_DIR), "count": len(saves), "saves": saves}
+
+
+@router.post("/api/saves/snapshot")
+@_serialised
+async def post_snapshot() -> dict[str, Any]:
+    return await asyncio.to_thread(take_snapshot)
+
+
+@router.get("/api/constitution")
+async def get_constitution() -> dict[str, Any]:
+    return _load_constitution()
+
+
+@router.post("/api/constitution/amend")
+@_serialised
+async def amend_constitution(payload: ConstitutionAmend) -> dict[str, Any]:
+    text = _clean_text(payload.text, 300)
+    if not text:
+        raise HTTPException(status_code=400, detail="Empty article text")
+    data = _load_constitution()
+    arts = data.setdefault("articles", list(DEFAULT_CONSTITUTION["articles"]))
+    if 0 <= payload.article < len(arts):
+        arts[payload.article] = text
+        action = f"amended article {payload.article + 1}"
+    elif payload.article == -1:
+        arts.append(text)
+        action = f"added article {len(arts)}"
+    else:
+        raise HTTPException(status_code=400, detail="article out of range (-1 appends)")
+    data.setdefault("amendments", []).append({
+        "date": date.today().isoformat(),
+        "by": _clean_text(payload.by, 32) or "Corvus",
+        "action": action,
+        "text": text,
+    })
+    _write_json(CONSTITUTION_FILE, data)
+    _append_chronicle("Constitution Amended",
+                      f"{_clean_text(payload.by, 32) or 'Corvus'} {action}: {text}",
+                      category="law", author="Council")
+    return {"action": action, "constitution": data}
+
+
 
 
 @router.get("/api/treasury")
