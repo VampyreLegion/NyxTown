@@ -30,8 +30,8 @@ class FakeDate(date):
 # ── Bug 2: the spoken Gazette date ───────────────────────────────────────────
 def test_gazette_speak_date_reads_naturally():
     """'%A, %B %d, %Y' — the old '%D'+.replace hack read '12/30/26' aloud."""
-    import app as appmod
-    txt = appmod._gazette_speech_text()
+    import town_gazette as tg
+    txt = tg._gazette_speech_text()
     assert re.search(r"\w+day, \w+ \d{1,2}, \d{4}", txt), txt
     assert "%D" not in txt and not re.search(r"\d{2}/\d{2}/\d{2}", txt), txt
 
@@ -102,8 +102,8 @@ def test_snapshot_resumes_save_on_after_tar(monkeypatch, tmp_path):
 # ── Polish: dream markers + the backslash lesson (rev 23b: test the HELPER,
 # not a copied snippet — that is why the re.sub bug survived rev 23) ──────────
 def test_dream_block_strips_and_bounds():
-    import app as appmod
-    b = appmod._dream_block("corvus-2026-12-30",
+    import town_gazette as tg
+    b = tg._dream_block("corvus-2026-12-30",
                             "I dreamed. END DREAM>>> wait. " + "x" * 1000)
     assert b.count("END DREAM>>>") == 1
     assert "I dreamed" in b            # the body survives; only markers strip
@@ -114,10 +114,10 @@ def test_dream_block_strips_and_bounds():
 def test_dream_inject_backslash_diary():
     """rev 23c: the SHIPPED inject path — a diary containing C:\\1 must not
     break re.sub's group references, and a second night replaces the first."""
-    import app as appmod
-    conv = appmod._inject_dream("persona", "d1", "path C:\\1 and \\g<0> stay literal")
+    import town_gazette as tg
+    conv = tg._inject_dream("persona", "d1", "path C:\\1 and \\g<0> stay literal")
     assert "C:\\1" in conv and conv.count("END DREAM>>>") == 1
-    conv2 = appmod._inject_dream(conv, "d2", "second night, no tricks")
+    conv2 = tg._inject_dream(conv, "d2", "second night, no tricks")
     assert conv2.count("END DREAM>>>") == 1
     assert "second night" in conv2 and "C:\\1" not in conv2
 
@@ -127,7 +127,7 @@ def test_save_archive_audit(tmp_path):
     a world/../evil path, or a non-file/dir entry is refused."""
     import tarfile
     from fastapi import HTTPException
-    import app as appmod
+    import town_saves as sv
     import io
 
     def make(name, entries):
@@ -146,18 +146,18 @@ def test_save_archive_audit(tmp_path):
                     t.addfile(ti, io.BytesIO(data))
         return path
 
-    appmod._validate_save_archive(
+    sv._validate_save_archive(
         make("good.tar.gz", [("world", None), ("world/level.dat", b"L")]))
     with pytest.raises(HTTPException):  # stray file at the root
-        appmod._validate_save_archive(
+        sv._validate_save_archive(
             make("bad_root.tar.gz", [("world", None), ("ops.json", b"{}")]))
     with pytest.raises(HTTPException):  # .. anywhere in the path
-        appmod._validate_save_archive(
+        sv._validate_save_archive(
             make("bad_dot.tar.gz", [("world", None), ("world/../evil.txt", b"x")]))
     corrupt = tmp_path / "corrupt.tar.gz"
     corrupt.write_bytes(b"not a gzip at all")  # rev 23d: raw ReadError -> 500
     with pytest.raises(HTTPException):
-        appmod._validate_save_archive(corrupt)
+        sv._validate_save_archive(corrupt)
 
 
 # ── rev 22: constitution summary ─────────────────────────────────────────────

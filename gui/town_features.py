@@ -109,6 +109,12 @@ def _clean_text(s: str, limit: int = 300) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip()[:limit]
 
 
+def _collapse_ws(s: str) -> str:
+    """Collapse runs of whitespace to single spaces + trim (rev 24: shared —
+    the gossip parser and the Gazette both use it)."""
+    return re.sub(r"\s+", " ", s or "").strip()
+
+
 def _safe_id(s: str) -> str:
     out = re.sub(r"[^a-zA-Z0-9_-]", "", str(s or "").strip())
     if not out:

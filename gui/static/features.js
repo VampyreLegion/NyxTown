@@ -190,7 +190,18 @@
           const res = await postJson("/api/saves/snapshot");
           toast(`Saved ${res.saved} (${(res.bytes / 1048576).toFixed(1)} MB)`); render();
         } else if (act === "restore") {
-          if (confirm(`Restore the world to ${abtn.dataset.file}? The current world is kept as world.prev-*, and the town parks while it happens.`)) {
+          // rev 24: preview first — what happened on that day, before rolling back.
+          let dayLine = "";
+          try {
+            const pv = await api(`/api/saves/${encodeURIComponent(abtn.dataset.file)}/preview`);
+            const bits = [];
+            if (pv.date) bits.push(pv.date);
+            if (pv.entries != null) bits.push(`${pv.entries} archive entries`);
+            if ((pv.chronicle || []).length) bits.push(`${pv.chronicle.length} chronicle events that day`);
+            if (pv.paper_excerpt) bits.push("the Gazette of the day is on file");
+            dayLine = bits.length ? " That day: " + bits.join(", ") + "." : "";
+          } catch {}
+          if (confirm(`Restore the world to ${abtn.dataset.file}?${dayLine} The current world is kept as world.prev-*, and the town parks while it happens.`)) {
             toast("Restoring… the town is parked.");
             const res = await postJson(`/api/saves/${encodeURIComponent(abtn.dataset.file)}/restore`);
             toast(`Restored ${res.restored}; bots pid ${res.bots_pid || "?"}`);
