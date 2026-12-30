@@ -1,4 +1,5 @@
-/* NyxTown Extended Features UI — drop-in vanilla JS panel (XSS-safe). */
+/* NyxTown Extended Features UI — drop-in vanilla JS panel (XSS-safe).
+   Rev 18: inline claim + ballot controls (bounties/culture tabs self-contained). */
 (() => {
   const safeEsc = (s) =>
     String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -96,6 +97,7 @@
               ${(b.bounties || []).map((x) => `
                 <div class="g">
                   <span class="from">${safeEsc(x.title)}</span> [${safeEsc(x.status)}] (${safeEsc(x.reward || "honor")})
+                  ${x.status === "open" ? `<input class="bnClaimer" placeholder="claimer" aria-label="Claiming villager" style="width:84px;font-size:11px;padding:2px 6px;margin-left:6px;" /> <button data-act="bountyClaim" data-id="${safeEsc(x.id)}" style="padding:2px 8px;font-size:11px;">Claim</button>` : ""}
                   ${x.status !== "done" ? `<button data-act="bountyDone" data-id="${safeEsc(x.id)}" style="margin-left:6px;padding:2px 8px;font-size:11px;">Complete</button>` : ""}
                 </div>`).join("") || '<div class="g">No bounties yet.</div>'}
             </div>
@@ -111,7 +113,7 @@
             <div class="feed-label">Relationships</div>
             <div class="chips">${(rel.edges || []).map((e) => `<span class="chip">${safeEsc(e.a)} ↔ ${safeEsc(e.b)}: ${safeEsc(e.mood)} (${safeEsc(e.score)})</span>`).join("") || '<span class="chip">sync to analyze gossip</span>'}</div>
             <div class="feed-label">Council Polls</div>
-            ${(vt.polls || []).slice(0, 4).map((p) => `<div class="g"><span class="from">${safeEsc(p.topic)}</span> [${safeEsc(p.status)}] ${safeEsc(JSON.stringify(p.tally))} ${p.status === "open" ? `<button data-act="pollClose" data-id="${safeEsc(p.id)}" style="padding:2px 8px;font-size:11px;">Close</button>` : ""}</div>`).join("") || '<div class="g">No polls yet.</div>'}
+            ${(vt.polls || []).slice(0, 4).map((p) => `<div class="g"><span class="from">${safeEsc(p.topic)}</span> [${safeEsc(p.status)}] ${safeEsc(JSON.stringify(p.tally))} ${p.status === "open" ? `<input class="blVoter" placeholder="voter" aria-label="Voter" style="width:72px;font-size:11px;padding:2px 6px;margin-left:6px;" /> <select class="blChoice" aria-label="Choice" style="font-size:11px;padding:2px 4px;">${(p.options || []).map((o) => `<option value="${safeEsc(o)}">${safeEsc(o)}</option>`).join("")}</select> <button data-act="pollBallot" data-id="${safeEsc(p.id)}" style="padding:2px 8px;font-size:11px;">Ballot</button> <button data-act="pollClose" data-id="${safeEsc(p.id)}" style="padding:2px 8px;font-size:11px;">Close</button>` : ""}</div>`).join("") || '<div class="g">No polls yet.</div>'}
             <div class="feed-label">Chronicle</div>
             ${(chr.entries || []).slice(0, 6).map((c) => `<div class="g"><span class="from">${safeEsc(c.title)}</span> (${safeEsc(c.date)}): ${safeEsc(c.body)} <button data-act="bookExport" data-id="${safeEsc(c.id)}" style="padding:2px 8px;font-size:11px;">Book cmd</button></div>`).join("") || '<div class="g">No chronicle entries yet.</div>'}
           `;
@@ -182,6 +184,22 @@
         } else if (act === "bountyDone") {
           await postJson(`/api/bounties/${encodeURIComponent(abtn.dataset.id)}/complete`);
           toast("Bounty completed & chronicled."); render();
+        } else if (act === "bountyClaim") {
+          const row = abtn.closest(".g");
+          const ci = row ? row.querySelector(".bnClaimer") : null;
+          const who = (ci && ci.value.trim()) || "VampyreLegion";
+          const r = await postJson(`/api/bounties/${encodeURIComponent(abtn.dataset.id)}/claim`, { villager: who });
+          toast(`${r.claimed_by || who} claimed: ${r.title}`); render();
+        } else if (act === "pollBallot") {
+          const row = abtn.closest(".g");
+          const vi = row ? row.querySelector(".blVoter") : null;
+          const si = row ? row.querySelector(".blChoice") : null;
+          const voter = (vi && vi.value.trim()) || "VampyreLegion";
+          if (!si || !si.value) { toast("Pick an option first."); }
+          else {
+            await postJson(`/api/council/votes/${encodeURIComponent(abtn.dataset.id)}/ballot`, { voter, choice: si.value, rationale: "" });
+            toast(`Ballot cast: ${voter} → ${si.value}.`); render();
+          }
         } else if (act === "relSync") {
           const r = await postJson("/api/relationships/sync");
           toast(`Synced (${r.updated} new exchanges).`); render();

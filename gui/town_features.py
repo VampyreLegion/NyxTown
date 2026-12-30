@@ -16,10 +16,15 @@ Implements 11 features using only stdlib + FastAPI/Pydantic (no new pip deps):
 All state is stored atomically as JSON/Markdown under gui/town_data/.
 Optional Paper RCON (env: MC_RCON_HOST, MC_RCON_PORT, MC_RCON_PASSWORD) enables
 live announcements, whispers, Written Book /give, and Dynmap `dmarker` commands.
+
+Rev 18 (2026-12-30, Legion review): quote-safe dmarker labels; asyncio.Lock
+serialising town_data read-modify-write cycles; inline claim/ballot UI
+controls in static/features.js.
 """
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import re
@@ -132,6 +137,23 @@ def _read_json(path: Path, default: Any) -> Any:
 
 def _write_json(path: Path, data: Any) -> None:
     _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+# ── Write serialisation (rev 18) ────────────────────────────────────────────
+# town_data writes are atomic (no torn JSON), but a read-modify-write cycle can
+# still clobber an update when two requests hit the same file concurrently.
+# One lightweight asyncio.Lock serialises every mutating endpoint. Non-reentrant:
+# endpoints that delegate to another guarded endpoint (start_election →
+# create_vote) must NOT also guard, or the lock deadlocks against itself.
+_WRITE_LOCK = asyncio.Lock()
+
+
+def _serialised(fn):
+    @functools.wraps(fn)
+    async def _locked(*a, **kw):
+        async with _WRITE_LOCK:
+            return await fn(*a, **kw)
+    return _locked
 
 
 def _mc_safe_str(s: str, limit: int = 240) -> str:
@@ -588,6 +610,7 @@ async def get_treasury() -> dict[str, Any]:
 
 
 @router.post("/api/treasury")
+@_serialised
 async def post_treasury_tx(tx: TreasuryTx) -> dict[str, Any]:
     item = re.sub(r"[^a-zA-Z0-9_]", "_", tx.item.strip().lower()).strip("_")
     if not item:
@@ -615,6 +638,7 @@ async def get_bounties() -> dict[str, Any]:
 
 
 @router.post("/api/bounties")
+@_serialised
 async def create_bounty(payload: BountyCreate) -> dict[str, Any]:
     title = _clean_text(payload.title, 140)
     if not title:
@@ -631,6 +655,7 @@ async def create_bounty(payload: BountyCreate) -> dict[str, Any]:
 
 
 @router.post("/api/bounties/{bounty_id}/claim")
+@_serialised
 async def claim_bounty(bounty_id: str, payload: BountyClaim) -> dict[str, Any]:
     bid = _safe_id(bounty_id)
     items = _load_bounties()
@@ -644,6 +669,7 @@ async def claim_bounty(bounty_id: str, payload: BountyClaim) -> dict[str, Any]:
 
 
 @router.post("/api/bounties/{bounty_id}/complete")
+@_serialised
 async def complete_bounty(bounty_id: str) -> dict[str, Any]:
     bid = _safe_id(bounty_id)
     items = _load_bounties()
@@ -663,6 +689,7 @@ async def complete_bounty(bounty_id: str) -> dict[str, Any]:
 
 
 @router.delete("/api/bounties/{bounty_id}")
+@_serialised
 async def delete_bounty(bounty_id: str) -> dict[str, Any]:
     bid = _safe_id(bounty_id)
     items = _load_bounties()
@@ -680,6 +707,7 @@ async def get_relationships() -> dict[str, Any]:
 
 
 @router.post("/api/relationships/sync")
+@_serialised
 async def post_relationships_sync() -> dict[str, Any]:
     return await asyncio.to_thread(sync_relationships)
 
@@ -690,6 +718,7 @@ async def get_chronicle() -> dict[str, Any]:
 
 
 @router.post("/api/chronicle")
+@_serialised
 async def post_chronicle(payload: ChronicleEntryCreate) -> dict[str, Any]:
     if not payload.title.strip() or not payload.body.strip():
         raise HTTPException(status_code=400, detail="Title and body required")
@@ -713,6 +742,7 @@ async def get_landmarks() -> dict[str, Any]:
 
 
 @router.post("/api/landmarks")
+@_serialised
 async def create_landmark(payload: LandmarkCreate) -> dict[str, Any]:
     name = _clean_text(payload.name, 64)
     if not name:
@@ -728,13 +758,15 @@ async def create_landmark(payload: LandmarkCreate) -> dict[str, Any]:
     items = [i for i in _load_landmarks() if i["id"] != marker_id]
     items.append(lm)
     _write_json(LANDMARKS_FILE, items)
-    marker_cmd = f'dmarker add id:{marker_id} "{_mc_safe_str(name, 48)}" icon:{icon} x:{payload.x} y:{payload.y} z:{payload.z} world:{world}'
+    label = _mc_safe_str(name, 48).replace('"', "'")  # rev 18: a literal " would break the quoted dmarker argument
+    marker_cmd = f'dmarker add id:{marker_id} "{label}" icon:{icon} x:{payload.x} y:{payload.y} z:{payload.z} world:{world}'
     sent, detail = (await asyncio.to_thread(rcon_command, marker_cmd)) if (DYNMAP_USE_RCON and _rcon_enabled()) else (False, "Saved locally (set DYNMAP_USE_RCON=1 + MC_RCON_PASSWORD to sync live)")
     lm.update({"rcon_synced": sent, "rcon_detail": detail, "marker_command": marker_cmd})
     return lm
 
 
 @router.delete("/api/landmarks/{landmark_id}")
+@_serialised
 async def delete_landmark(landmark_id: str) -> dict[str, Any]:
     lid = _safe_id(landmark_id)
     items = _load_landmarks()
@@ -766,6 +798,7 @@ async def get_events() -> dict[str, Any]:
 
 
 @router.post("/api/events")
+@_serialised
 async def post_event(payload: EventCreate) -> dict[str, Any]:
     summary = _clean_text(payload.summary, 200)
     if not summary:
@@ -779,6 +812,7 @@ async def post_event(payload: EventCreate) -> dict[str, Any]:
 
 
 @router.post("/api/events/scan-log")
+@_serialised
 async def post_scan_events() -> dict[str, Any]:
     return await asyncio.to_thread(scan_mc_log_events)
 
@@ -789,6 +823,7 @@ async def get_skills() -> dict[str, Any]:
 
 
 @router.post("/api/skills/toggle")
+@_serialised
 async def post_skill_toggle(payload: SkillToggle) -> dict[str, Any]:
     target = _resolve_skill_path(payload.bot, payload.filename)
     if payload.enable and target.name.endswith(".js.disabled"):
@@ -803,6 +838,7 @@ async def post_skill_toggle(payload: SkillToggle) -> dict[str, Any]:
 
 
 @router.post("/api/mayor/announce")
+@_serialised
 async def mayor_announce(payload: MayorMessage) -> dict[str, Any]:
     msg = _mc_safe_str(payload.message, 240)
     if not msg:
@@ -826,6 +862,7 @@ async def mayor_whisper(payload: MayorMessage) -> dict[str, Any]:
 
 
 @router.post("/api/mayor/decree")
+@_serialised
 async def mayor_decree(payload: MayorMessage) -> dict[str, Any]:
     text = _clean_text(payload.message, 240)
     if not text:
@@ -846,6 +883,7 @@ async def get_votes() -> dict[str, Any]:
 
 
 @router.post("/api/council/votes")
+@_serialised
 async def create_vote(payload: VoteCreate) -> dict[str, Any]:
     topic = _clean_text(payload.topic, 140)
     options = [_clean_text(o, 64) for o in payload.options if _clean_text(o, 64)]
@@ -863,6 +901,7 @@ async def create_vote(payload: VoteCreate) -> dict[str, Any]:
 
 
 @router.post("/api/council/votes/{poll_id}/ballot")
+@_serialised
 async def cast_ballot(poll_id: str, payload: BallotCast) -> dict[str, Any]:
     pid = _safe_id(poll_id)
     data = _load_votes()
@@ -881,6 +920,7 @@ async def cast_ballot(poll_id: str, payload: BallotCast) -> dict[str, Any]:
 
 
 @router.post("/api/council/votes/{poll_id}/close")
+@_serialised
 async def close_vote(poll_id: str) -> dict[str, Any]:
     pid = _safe_id(poll_id)
     data = _load_votes()
@@ -914,6 +954,7 @@ async def get_digests() -> dict[str, Any]:
 
 
 @router.post("/api/digests/snapshot")
+@_serialised
 async def snapshot_digest() -> dict[str, Any]:
     NEWS_HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     md = build_digest_markdown()
