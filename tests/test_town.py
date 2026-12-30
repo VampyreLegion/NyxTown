@@ -699,6 +699,87 @@ def test_wanted_board_and_deliveries(monkeypatch, tmp_path):
     assert "WANTED" in brief and "The Town Center" in brief
 
 
+# ── rev 32: the inner-life chapter — evolving affinity + multi-voice dreams ──
+def test_affinity_decay_bump_and_reading(monkeypatch, tmp_path):
+    import town_features as tf2
+    import town_gazette as tg
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(tf2, "RELATIONSHIPS_FILE", tmp_path / "rel.json")
+
+    # a warm edge from 3 days ago
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tf2._write_json(tf2.RELATIONSHIPS_FILE, {"edges": {
+        "Corvus <-> Mira": {"a": "Corvus", "b": "Mira", "score": 40,
+                            "count": 5, "last_note": "x", "updated_at": old},
+    }, "seen_hashes": []})
+
+    # sync_relationships decays it: ~0.10/day * 3 days = 0 points (int floor)
+    # — use a bigger gap to make the decay visible
+    older = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tf2._write_json(tf2.RELATIONSHIPS_FILE, {"edges": {
+        "Corvus <-> Mira": {"a": "Corvus", "b": "Mira", "score": 40,
+                            "count": 5, "last_note": "x", "updated_at": older},
+    }, "seen_hashes": []})
+    moved = tf2._decay_edges(tf2._read_json(tf2.RELATIONSHIPS_FILE, {})["edges"])
+    assert moved
+    # _decay_edges mutates the edge dicts IN PLACE (the caller persists them
+    # via sync_relationships) — check the same objects, not a re-read.
+    edges = tf2._read_json(tf2.RELATIONSHIPS_FILE, {})["edges"]
+    tf2._decay_edges(edges)
+    edge = edges["Corvus <-> Mira"]
+    assert edge["score"] == 37  # 40 - 3 (int(30 * 0.1))
+    assert edge["mood"] == "close ally"  # 37 >= 20
+
+    # a fresh edge (same day) does NOT decay
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fresh = {"Corvus <-> Mira": {"a": "Corvus", "b": "Mira", "score": 40,
+                                 "count": 5, "last_note": "x", "updated_at": now_iso}}
+    assert tf2._decay_edges(fresh) is False
+    assert fresh["Corvus <-> Mira"]["score"] == 40
+
+    # bump_affinity: one contact, +5 warmth, mood follows
+    e = tf2.bump_affinity("Corvus", "Mira", 5, "she hauled my logs")
+    assert e["score"] == 45 and e["mood"] == "close ally"  # 45 >= 20
+    assert e["last_note"] == "she hauled my logs"
+    # the same pair from the other side works too (order-insensitive)
+    e2 = tf2.bump_affinity("Mira", "Corvus", -50, "a quarrel")
+    assert e2["score"] == -5 and e2["mood"] == "friction"
+    # clamped at the floor
+    e3 = tf2.bump_affinity("Corvus", "Mira", -100, "the rupture")
+    assert e3["score"] == -100 and e3["mood"] == "strained"
+
+    # affinity_for: the warmth one villager carries
+    tf2._write_json(tf2.RELATIONSHIPS_FILE, {"edges": {
+        "Corvus <-> Mira": {"a": "Corvus", "b": "Mira", "score": 45, "count": 6,
+                            "mood": "friendly", "last_note": "", "updated_at": now_iso},
+        "Corvus <-> Rowan": {"a": "Corvus", "b": "Rowan", "score": -20, "count": 2,
+                             "mood": "strained", "last_note": "", "updated_at": now_iso},
+    }, "seen_hashes": []})
+    aff = tf2.affinity_for("Corvus")
+    assert aff["strongest"]["with"] == "Mira" and aff["strongest"]["score"] == 45
+    assert aff["weakest"]["with"] == "Rowan" and aff["weakest"]["score"] == -20
+    assert aff["average"] == 12.5
+    # a villager with no bonds
+    empty = tf2.affinity_for("Julian")
+    assert empty["bonds"] == [] and empty["average"] == 0
+
+    # multi-voice dreams: every diary in the directory, sanitised, bounded
+    dreams = tmp_path / "dreams"
+    dreams.mkdir()
+    (dreams / "corvus-2026-12-30.md").write_text("I proposed the Town Center.\nRowan hauled logs.", encoding="utf-8")
+    (dreams / "mira-2026-12-30.md").write_text("I built the frame. Elena gossiped about lanterns.", encoding="utf-8")
+    monkeypatch.setattr(tg, "DREAMS_DIR", dreams)
+    voices = tg._dream_voices()
+    assert "Corvus:" in voices and "Mira:" in voices
+    assert "Town Center" in voices and "lanterns" in voices
+    assert voices.count("|") == 1  # two voices, one separator
+    # the TOWN BRIEF carries the dreams and the bonds
+    monkeypatch.setattr(tf2, "MC_LOG", tmp_path / "nolog.log")
+    brief = tf2.build_prompt_addendum()
+    assert "LAST NIGHT'S DREAMS" in brief and "Corvus:" in brief
+    assert "BONDS" in brief and "Corvus~Mira" in brief
+
+
 def test_deliver_race_locked_check(monkeypatch, tmp_path):
     """rev 31: the sufficiency check lives INSIDE _TREASURY_LOCK — two
     concurrent deliveries of the whole shelf can no longer both pass an

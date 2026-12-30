@@ -419,6 +419,35 @@ def _latest_diary(name: str) -> Path | None:
     return None
 
 
+def _all_diaries() -> list[tuple[str, Path]]:
+    """rev 32: every villager's most recent diary — (name, path) pairs.
+    The multi-voice reading: the town's inner life, all voices at once."""
+    if not DREAMS_DIR.exists():
+        return []
+    out: list[tuple[str, Path]] = []
+    for name in COUNCIL_NAMES:
+        d = _latest_diary(name)
+        if d is not None:
+            out.append((name, d))
+    return out
+
+
+def _dream_voices(limit: int = 5) -> str:
+    """rev 32: the town's dreams, read aloud — one sanitized line per voice.
+    Rides into the TOWN BRIEF so the waking town remembers the night."""
+    voices: list[str] = []
+    for name, path in _all_diaries():
+        try:
+            text = tf._collapse_ws(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        if text:
+            voices.append(f"{name}: {_sanitize_gazette(text)[:180]}")
+        if len(voices) >= limit:
+            break
+    return " | ".join(voices)
+
+
 def _dream_block(stem: str, text: str) -> str:
     """One diary block (rev 23b): marker words stripped, bounded to 900 chars.
     Shared by dream_publish AND the tests — the copied-snippet test is why the

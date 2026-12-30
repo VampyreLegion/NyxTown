@@ -147,6 +147,22 @@
             </div>
             <div class="feed-label">Relationships</div>
             <div class="chips">${(rel.edges || []).map((e) => `<span class="chip">${safeEsc(e.a)} ↔ ${safeEsc(e.b)}: ${safeEsc(e.mood)} (${safeEsc(e.score)})</span>`).join("") || '<span class="chip">sync to analyze gossip</span>'}</div>
+            <div class="feed-label" style="margin-top:10px;">Affinity — the warmth each villager carries</div>
+            <div class="gossip-feed">${Object.entries(rel.affinity || {}).map(([name, a]) => `
+              <div class="g" style="${a.strongest ? "" : "opacity:.6;"}">
+                <b>${safeEsc(name)}</b> — ${a.bonds.length ? `avg ${safeEsc(a.average)} (${safeEsc(a.mood)})` : "no bonds yet"}
+                ${a.strongest ? ` · closest: ${safeEsc(a.strongest.with)} (${safeEsc(a.strongest.score)})` : ""}
+                ${a.weakest && a.weakest.with !== a.strongest.with ? ` · coolest: ${safeEsc(a.weakest.with)} (${safeEsc(a.weakest.score)})` : ""}
+              </div>`).join("") || '<div class="g">Sync relationships to measure the town\'s inner life.</div>'}</div>
+            <div class="row-2" style="margin-top:6px;">
+              <div class="field"><label>Record a contact</label>
+                <select id="afA" style="margin-bottom:4px;">${(rel.affinity ? Object.keys(rel.affinity) : []).map((n) => `<option>${safeEsc(n)}</option>`).join("")}</select>
+                <select id="afB">${(rel.affinity ? Object.keys(rel.affinity) : []).map((n) => `<option>${safeEsc(n)}</option>`).join("")}</select>
+              </div>
+              <div class="field"><label>Warmth (−20…20)</label><input id="afDelta" type="number" min="-20" max="20" value="5" />
+                <input id="afNote" placeholder="a shared build, a gift…" style="margin-top:4px;" /></div>
+            </div>
+            <div class="actions"><button data-act="afBump">Record Contact</button></div>
             <div class="feed-label">Council Polls</div>
             ${(vt.polls || []).slice(0, 4).map((p) => `<div class="g"><span class="from">${safeEsc(p.topic)}</span> [${safeEsc(p.status)}] ${safeEsc(JSON.stringify(p.tally))} ${p.status === "open" ? `<input class="blVoter" placeholder="voter" aria-label="Voter" style="width:72px;font-size:11px;padding:2px 6px;margin-left:6px;" /> <select class="blChoice" aria-label="Choice" style="font-size:11px;padding:2px 4px;">${(p.options || []).map((o) => `<option value="${safeEsc(o)}">${safeEsc(o)}</option>`).join("")}</select> <button data-act="pollBallot" data-id="${safeEsc(p.id)}" style="padding:2px 8px;font-size:11px;">Ballot</button> <button data-act="pollClose" data-id="${safeEsc(p.id)}" style="padding:2px 8px;font-size:11px;">Close</button>` : ""}</div>`).join("") || '<div class="g">No polls yet.</div>'}
             <div class="feed-label">Chronicle</div>
@@ -357,6 +373,16 @@
           else {
             await postJson(`/api/council/votes/${encodeURIComponent(abtn.dataset.id)}/ballot`, { voter, choice: si.value, rationale: "" });
             toast(`Ballot cast: ${voter} → ${si.value}.`); render();
+          }
+        } else if (act === "afBump") {
+          const a = document.getElementById("afA").value;
+          const b = document.getElementById("afB").value;
+          const delta = parseInt(document.getElementById("afDelta").value || "0", 10);
+          const note = document.getElementById("afNote").value;
+          if (a === b) { toast("Two different villagers, please."); }
+          else {
+            const r = await postJson("/api/affinity", { a, b, delta, note });
+            toast(`${a} ↔ ${b}: ${r.score} (${r.mood}).`); render();
           }
         } else if (act === "relSync") {
           const r = await postJson("/api/relationships/sync");

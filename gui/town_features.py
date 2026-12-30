@@ -175,6 +175,7 @@ _WRITE_LOCK = asyncio.Lock()
 _CHRONICLE_LOCK = threading.Lock()
 _MAIL_LOCK = threading.Lock()  # rev 29: mail read-modify-write cycles
 _TREASURY_LOCK = threading.Lock()  # rev 30: ledger read-modify-write cycles
+_REL_LOCK = threading.Lock()   # rev 32: relationships read-modify-write cycles
 
 
 def _serialised(fn):
@@ -498,8 +499,81 @@ def _mood_label(score: int) -> str:
     return "neutral"
 
 
+AFFINITY_DECAY = 0.10  # rev 32: points of warmth lost per untouched day
+
+
+def _decay_edges(edges: dict[str, Any]) -> bool:
+    """rev 32: affinity EVOLVES — an edge not touched for a full day loses
+    AFFINITY_DECAY points per day of silence, floor -100. Returns True when
+    anything actually moved (so the caller can skip a pointless write)."""
+    now = datetime.now(timezone.utc)
+    moved = False
+    for edge in edges.values():
+        since = edge.get("updated_at", "")
+        if not since:
+            continue
+        try:
+            last = datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        days = (now - last).total_seconds() / 86400.0
+        if days < 1.0:
+            continue
+        lost = int(min(edge.get("score", 0), days * AFFINITY_DECAY))
+        if lost:
+            edge["score"] = max(-100, int(edge.get("score", 0)) - lost)
+            edge["mood"] = _mood_label(edge["score"])
+            moved = True
+    return moved
+
+
+def bump_affinity(a: str, b: str, delta: int, note: str = "") -> dict[str, Any] | None:
+    """rev 32: one manual contact between two villagers — +delta warmth (a
+    shared build, a gift, a kindness) with the mood label following. Used by
+    the affinity route and by whatever the town's own rituals become."""
+    a, b = _clean_text(a, 32), _clean_text(b, 32)
+    if not a or not b or a == b:
+        return None
+    pair = f"{' <-> '.join(sorted([a, b]))}"
+    with _REL_LOCK:
+        state = _read_json(RELATIONSHIPS_FILE, {"edges": {}, "seen_hashes": []})
+        edges = state.setdefault("edges", {})
+        edge = edges.setdefault(pair, {"a": pair.split(" <-> ")[0], "b": pair.split(" <-> ")[1],
+                                       "score": 0, "count": 0, "last_note": ""})
+        edge["score"] = max(-100, min(100, int(edge.get("score", 0)) + delta))
+        edge["count"] = int(edge.get("count", 0)) + 1
+        edge["mood"] = _mood_label(edge["score"])
+        if note:
+            edge["last_note"] = _clean_text(note, 120)
+        edge["updated_at"] = _now_iso()
+        state["updated_at"] = _now_iso()
+        _write_json(RELATIONSHIPS_FILE, state)
+    return edge
+
+
+def affinity_for(villager: str) -> dict[str, Any]:
+    """rev 32: the warmth one villager carries — the strongest bond, the
+    weakest, and the average. The inner life made measurable."""
+    state = _read_json(RELATIONSHIPS_FILE, {"edges": {}})
+    bonds = []
+    for edge in state.get("edges", {}).values():
+        if edge.get("a") == villager or edge.get("b") == villager:
+            other = edge["b"] if edge.get("a") == villager else edge["a"]
+            bonds.append({"with": other, "score": int(edge.get("score", 0)),
+                          "mood": edge.get("mood", "neutral")})
+    if not bonds:
+        return {"villager": villager, "bonds": [], "strongest": None,
+                "weakest": None, "average": 0, "mood": "neutral"}
+    bonds.sort(key=lambda b: -b["score"])
+    avg = sum(b["score"] for b in bonds) / len(bonds)
+    return {"villager": villager, "bonds": bonds, "strongest": bonds[0],
+            "weakest": bonds[-1], "average": round(avg, 1),
+            "mood": _mood_label(round(avg))}
+
+
 def sync_relationships() -> dict[str, Any]:
     state = _read_json(RELATIONSHIPS_FILE, {"edges": {}, "seen_hashes": []})
+    _decay_edges(state.get("edges", {}))  # rev 32: silence cools affinity
     edges: dict[str, dict[str, Any]] = state.get("edges", {})
     seen = set(state.get("seen_hashes", []))
     gossip = _gossip_fn(50) if _gossip_fn else []
@@ -968,6 +1042,28 @@ def build_prompt_addendum() -> str:
     open_b = [b["title"] for b in _load_bounties() if b.get("status") == "open"][:3]
     if open_b:
         parts.append("OPEN BOUNTIES: " + "; ".join(open_b))
+    try:  # rev 32: the town's dreams — multi-voice, read aloud in the brief
+        import town_gazette as _tgz
+        _voices = _tgz._dream_voices()
+        if _voices:
+            parts.append("LAST NIGHT'S DREAMS: " + _voices)
+    except Exception:
+        pass
+    try:  # rev 32: affinity — who is close to whom, and how
+        _aff = []
+        _seen_pairs: set[frozenset[str]] = set()
+        for _n in COUNCIL_NAMES:
+            _a = affinity_for(_n)
+            if _a["strongest"] and _a["strongest"]["score"] >= 8:
+                _pair = frozenset([_n, _a["strongest"]["with"]])
+                if _pair in _seen_pairs:
+                    continue  # the same bond, seen from the other side
+                _seen_pairs.add(_pair)
+                _aff.append(f"{_n}~{_a['strongest']['with']} ({_a['strongest']['mood']})")
+        if _aff:
+            parts.append("BONDS: " + "; ".join(_aff[:4]))
+    except Exception:
+        pass
     try:  # rev 30: the Wanted Board — what the active builds still need
         import town_guilds as _tgl  # lazy: town_guilds imports tf at module level
         _wb = _tgl.wanted_board()
@@ -1198,13 +1294,44 @@ async def delete_bounty(bounty_id: str) -> dict[str, Any]:
 @router.get("/api/relationships")
 async def get_relationships() -> dict[str, Any]:
     state = _read_json(RELATIONSHIPS_FILE, {"edges": {}})
-    return {"edges": list(state.get("edges", {}).values()), "summaries": {n: relationship_summary_for(n) for n in COUNCIL_NAMES}}
+    return {"edges": list(state.get("edges", {}).values()),
+            "summaries": {n: relationship_summary_for(n) for n in COUNCIL_NAMES},
+            "affinity": {n: affinity_for(n) for n in COUNCIL_NAMES}}  # rev 32
 
 
 @router.post("/api/relationships/sync")
 @_serialised
 async def post_relationships_sync() -> dict[str, Any]:
     return await asyncio.to_thread(sync_relationships)
+
+
+class AffinityCreate(BaseModel):
+    """rev 32: one manual contact — a shared build, a gift, a kindness."""
+    a: str
+    b: str
+    delta: int = Field(ge=-20, le=20)
+    note: str = ""
+
+
+@router.get("/api/affinity/{villager}")
+async def get_affinity(villager: str) -> dict[str, Any]:
+    """rev 32: the warmth one villager carries — strongest bond, weakest,
+    average. The inner life made measurable."""
+    name = _safe_id(villager)
+    aff = await asyncio.to_thread(affinity_for, name)
+    if not aff["bonds"]:
+        raise HTTPException(status_code=404, detail=f"no bonds recorded for {name}")
+    return aff
+
+
+@router.post("/api/affinity")
+@_serialised
+async def post_affinity(payload: AffinityCreate) -> dict[str, Any]:
+    edge = await asyncio.to_thread(bump_affinity, payload.a, payload.b,
+                                   payload.delta, payload.note)
+    if edge is None:
+        raise HTTPException(status_code=400, detail="Two different villagers, please")
+    return edge
 
 
 @router.get("/api/chronicle")
