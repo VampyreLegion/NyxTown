@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import town_features as tf
 
@@ -171,6 +171,82 @@ def sync_pins() -> dict[str, Any]:
         tf._write_json(PINS_FILE, list(desired.values()))
     return {"added": added, "removed": removed, "rcon_synced": rcon_ok,
             "pins": list(desired.values())}
+
+
+# ── rev 30: the Material Wanted Board — treasury stock vs the build's needs ──
+def _wanted_remaining(bp: dict[str, Any]) -> dict[str, int]:
+    """What the site still needs: the foreman's last report when there is one
+    (normalised rev 27b — omitted materials count as NOT placed), else the
+    full requirement. Deliveries do NOT touch this: the progress bar stays
+    the physical truth; delivery is the economy's credit, not a fake bump."""
+    required = {str(k): int(v) for k, v in (bp.get("blocks") or {}).items()}
+    rep = (bp.get("last_report") or {}).get("remaining") or {}
+    if rep:
+        return {m: max(0, int(rep.get(m, required[m]))) for m in required}
+    return dict(required)
+
+
+def wanted_board() -> list[dict[str, Any]]:
+    """rev 30: the live board — every active/building blueprint's shortfall
+    against the treasury shelf. 'covered' = the shelf can supply the lot."""
+    stock = tf._load_treasury().get("stock", {})
+    out: list[dict[str, Any]] = []
+    for bp in load_blueprints():
+        if bp.get("status") not in ("active", "building"):
+            continue
+        remaining = _wanted_remaining(bp)
+        rows = []
+        for m, n in remaining.items():
+            have = int(stock.get(m, 0))
+            rows.append({"material": m, "needed": n, "stock": have,
+                         "short": max(0, n - have), "covered": n > 0 and have >= n})
+        out.append({
+            "id": bp["id"], "name": bp.get("name", ""),
+            "progress": bp.get("progress", 0),
+            "wanted": {m: n for m, n in remaining.items() if n > 0},
+            "rows": rows,
+            "total_wanted": sum(remaining.values()),
+            "supplied": bp.get("supplied", {}),
+            "deliveries": (bp.get("deliveries") or [])[-5:],
+        })
+    return out
+
+
+class DeliverIn(BaseModel):
+    """rev 30: a player delivers materials from the treasury shelf to a
+    build — stock moves, credit lands on the blueprint and the ledger."""
+    item: str
+    qty: int = Field(ge=1, le=100000)
+    by: str = "VampyreLegion"
+
+
+def deliver_material(bid: str, d: DeliverIn) -> dict[str, Any]:
+    """Stock out of the treasury, credit onto the blueprint. The shelf must
+    actually hold the quantity; the material must be on the build's list."""
+    item = re.sub(r"[^a-zA-Z0-9_]", "_", d.item.strip().lower()).strip("_")
+    with _write_lock:
+        bps = load_blueprints()
+        bp = next((x for x in bps if x["id"] == bid), None)
+        if bp is None:
+            raise HTTPException(404, "no such blueprint")
+        required = {str(k): int(v) for k, v in (bp.get("blocks") or {}).items()}
+        if item not in required:
+            raise HTTPException(400, f"{item} is not on the blueprint's list")
+        have = int(tf._load_treasury().get("stock", {}).get(item, 0))
+        if have < d.qty:
+            raise HTTPException(400, f"the treasury shelf holds {have} {item}, not {d.qty}")
+        data = tf.treasury_tx(item, -d.qty, d.by, f"delivered to {bp.get('name', bid)}")
+        supplied = bp.setdefault("supplied", {})
+        supplied[item] = int(supplied.get(item, 0)) + d.qty
+        deliveries = bp.setdefault("deliveries", [])
+        deliveries.append({"at": date.today().isoformat(),
+                           "by": tf._clean_text(d.by, 32), "item": item, "qty": d.qty})
+        bp["deliveries"] = deliveries[-20:]
+        bp["updated"] = date.today().isoformat()
+        tf._write_json(BLUEPRINTS_FILE, bps)
+    return {"blueprint": bid, "item": item, "qty": d.qty,
+            "by": tf._clean_text(d.by, 32), "supplied": supplied,
+            "stock_left": int(data["stock"].get(item, 0))}
 
 
 # ── membership: charter + craft ───────────────────────────────────────────────
@@ -538,3 +614,17 @@ def pins_sync() -> dict[str, Any]:
     """rev 28: reconcile pins now — state changes already sync, this is the
     manual lever after a Dynmap restart or a dmarker purge."""
     return sync_pins()
+
+
+@router.get("/api/wanted")
+def get_wanted() -> dict[str, Any]:
+    """rev 30: the Material Wanted Board — treasury stock vs the active
+    builds' needs. 'The Town Center still needs 120 oak planks.'"""
+    return {"board": wanted_board()}
+
+
+@router.post("/api/wanted/{bid}/deliver")
+def deliver_route(bid: str, d: DeliverIn) -> dict[str, Any]:
+    """rev 30: deliver materials from the shelf to a build — stock moves,
+    the ledger and the blueprint's credit take the delivery."""
+    return deliver_material(bid, d)

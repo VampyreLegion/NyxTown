@@ -508,3 +508,66 @@ def test_mail_lifecycle(monkeypatch, tmp_path):
     for i in range(105):
         tf2.post_mail(tf2.MailCreate(sender="Maia", to="Mira", body=f"note {i}"))
     assert len(tf2._load_mail()) == 100
+
+
+# ── rev 30: the Material Wanted Board ────────────────────────────────────────
+def test_wanted_board_and_deliveries(monkeypatch, tmp_path):
+    import town_features as tf2
+    import town_guilds as tgl
+    monkeypatch.setattr(tgl, "BLUEPRINTS_FILE", tmp_path / "blueprints.json")
+    monkeypatch.setattr(tf2, "TREASURY_FILE", tmp_path / "treasury.json")
+    tgl.load_blueprints()  # seeds the Town Center: 360 required, no report
+
+    # no report -> the full requirement is wanted
+    board = tgl.wanted_board()
+    assert len(board) == 1
+    tc = board[0]
+    assert tc["total_wanted"] == 360
+    assert tc["wanted"]["oak_planks"] == 160
+    assert all(not r["covered"] for r in tc["rows"])  # empty shelf
+
+    # a report trims it (rev 27b normalisation: omitted = not placed)
+    tgl.report_blueprint("town-center", tgl.ReportIn(remaining={"oak_planks": 80}))
+    tc = tgl.wanted_board()[0]
+    assert tc["wanted"]["oak_planks"] == 80
+    assert tc["total_wanted"] == 280
+
+    # treasury stock shows on the board — 50 planks does not cover 80
+    tf2.treasury_tx("oak_planks", 50, "Rowan", "milled")
+    tc = tgl.wanted_board()[0]
+    row = next(r for r in tc["rows"] if r["material"] == "oak_planks")
+    assert row["stock"] == 50 and row["short"] == 30 and not row["covered"]
+
+    # deliver: stock out of the shelf, credit onto the blueprint + ledger
+    res = tgl.deliver_material("town-center",
+                               tgl.DeliverIn(item="oak_planks", qty=40, by="Rowan"))
+    assert res["supplied"]["oak_planks"] == 40 and res["stock_left"] == 10
+    tre = tf2._load_treasury()
+    assert tre["stock"]["oak_planks"] == 10
+    assert tre["ledger"][-1]["note"] == "delivered to The Town Center"
+    assert tre["ledger"][-1]["actor"] == "Rowan"
+    assert tre["ledger"][-1]["delta"] == -40
+    bps = tgl.load_blueprints()
+    assert bps[0]["supplied"]["oak_planks"] == 40
+    assert bps[0]["deliveries"][-1] == {"at": bps[0]["deliveries"][-1]["at"],
+                                        "by": "Rowan", "item": "oak_planks", "qty": 40}
+
+    # delivery does NOT move the physical bar — the scan owns that
+    assert tgl.wanted_board()[0]["wanted"]["oak_planks"] == 80
+
+    # over-delivery and unlisted materials both 400
+    try:
+        tgl.deliver_material("town-center", tgl.DeliverIn(item="oak_planks", qty=999))
+        assert False, "should 400 on an empty shelf"
+    except Exception as exc:
+        assert "400" in str(exc) or "shelf" in str(exc)
+    try:
+        tgl.deliver_material("town-center", tgl.DeliverIn(item="diamond", qty=1))
+        assert False, "should 400 on an unlisted material"
+    except Exception as exc:
+        assert "400" in str(exc) or "not on" in str(exc)
+
+    # the Wanted Board rides into the TOWN BRIEF
+    monkeypatch.setattr(tf2, "MC_LOG", tmp_path / "nolog.log")
+    brief = tf2.build_prompt_addendum()
+    assert "WANTED" in brief and "The Town Center" in brief

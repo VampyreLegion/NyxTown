@@ -198,7 +198,10 @@
           `;
         } else if (tab === "guilds") {
           // rev 25: guilds & blueprints — the culture layer.
-          const [d, bps] = await Promise.all([api("/api/guilds"), api("/api/blueprints")]);
+          // rev 30: + the Wanted Board — the economy feeds the builds.
+          const [d, bps, wb] = await Promise.all([api("/api/guilds"), api("/api/blueprints"), api("/api/wanted")]);
+          const wbById = {};
+          for (const w of (wb.board || [])) wbById[w.id] = w;
           const guildOpts = d.guilds.map((g) => `<option value="${safeEsc(g.id)}">${safeEsc(g.name)}</option>`).join("");
           body.innerHTML = `
             <div class="g" style="margin-bottom:8px;"><b>GUILDS</b> — charter, chair, and who builds with whom. Membership grows by craft: a villager whose newAction work matches a guild's domain is detected as an apprentice.</div>
@@ -233,6 +236,21 @@
                     <button data-act="bpStatus" data-id="${safeEsc(b.id)}" data-st="cancelled">Cancel</button>
                   </div>` : ""}
               </div>`).join("") || '<div class="g">No blueprints yet.</div>'}
+            <div class="feed-label" style="margin-top:12px;">WANTED BOARD — the treasury shelf vs what the builds still need. Deliver to claim credit; the shelf must actually hold the stock.</div>
+            ${(wb.board || []).map((w) => `
+              <div class="g" style="border:1px solid #334155;border-radius:8px;padding:8px;margin-bottom:8px;">
+                <b>${safeEsc(w.name)}</b> — ${w.total_wanted} blocks still wanted<br>
+                <span class="chips" style="display:inline-block;">${(w.rows || []).map((r) => `<span class="chip" title="short ${r.short}">${safeEsc(r.material)}: need ${r.needed}, shelf ${r.stock}${r.covered ? " ✓" : ""}</span>`).join("") || '<span class="chip">nothing wanted — the site is clear</span>'}</span>
+                ${(w.deliveries || []).length ? `<br><span style="opacity:.75">credits: ${w.deliveries.map((v) => `${safeEsc(v.by)} delivered ${v.qty} ${safeEsc(v.item)}`).join(" · ")}</span>` : ""}
+                ${(Object.keys(w.supplied || {}).length) ? `<br><span style="opacity:.75">supplied so far: ${Object.entries(w.supplied).map(([k, v]) => `${safeEsc(k)} ×${v}`).join(", ")}</span>` : ""}
+                ${w.total_wanted > 0 ? `
+                <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <select id="wbItem_${safeEsc(w.id)}" style="padding:2px 4px;font-size:11px;">${(w.rows || []).filter((r) => r.needed > 0).map((r) => `<option value="${safeEsc(r.material)}">${safeEsc(r.material)} (need ${r.needed}, shelf ${r.stock})</option>`).join("")}</select>
+                  <input id="wbQty_${safeEsc(w.id)}" type="number" min="1" value="16" style="width:56px;font-size:11px;padding:2px 4px;" />
+                  <input id="wbBy_${safeEsc(w.id)}" value="VampyreLegion" placeholder="by" style="width:96px;font-size:11px;padding:2px 6px;" />
+                  <button data-act="wbDeliver" data-id="${safeEsc(w.id)}" style="padding:2px 8px;font-size:11px;">Deliver</button>
+                </div>` : ""}
+              </div>`).join("") || '<div class="g">No active builds — nothing wanted.</div>'}
             <div class="row-2" style="margin-top:8px;">
               <div class="field"><label>Post a blueprint</label><input id="bpName" placeholder="The Watchtower" /><input id="bpAuthor" value="Mira" placeholder="author" style="margin-top:4px;" /></div>
               <div class="field"><label>Target x,y,z</label><input id="bpTarget" placeholder="12,64,-24" /><input id="bpBlocks" placeholder="oak_planks:160, cobblestone:96" style="margin-top:4px;" /></div>
@@ -396,6 +414,21 @@
             blocks,
           });
           toast(`Posted: ${r.posted}`); render();
+        } else if (act === "wbDeliver") {
+          const id = abtn.dataset.id;
+          const sel = document.getElementById("wbItem_" + id);
+          const qEl = document.getElementById("wbQty_" + id);
+          const byEl = document.getElementById("wbBy_" + id);
+          const qty = parseInt((qEl && qEl.value) || "0", 10);
+          if (!sel || !sel.value) { toast("Pick a material first."); }
+          else if (!(qty >= 1)) { toast("Quantity must be at least 1."); }
+          else {
+            const r = await postJson(`/api/wanted/${encodeURIComponent(id)}/deliver`, {
+              item: sel.value, qty, by: (byEl && byEl.value.trim()) || "VampyreLegion",
+            });
+            toast(`${r.by} delivered ${r.qty} ${r.item} — ${r.stock_left} left on the shelf.`);
+            render();
+          }
         } else if (act === "bpStatus") {
           const id = abtn.dataset.id;
           const progEl = document.getElementById("bpProg_" + id);

@@ -174,6 +174,7 @@ _WRITE_LOCK = asyncio.Lock()
 # _WRITE_LOCK (different lock, and no endpoint holds both while waiting).
 _CHRONICLE_LOCK = threading.Lock()
 _MAIL_LOCK = threading.Lock()  # rev 29: mail read-modify-write cycles
+_TREASURY_LOCK = threading.Lock()  # rev 30: ledger read-modify-write cycles
 
 
 def _serialised(fn):
@@ -933,6 +934,20 @@ def build_prompt_addendum() -> str:
     open_b = [b["title"] for b in _load_bounties() if b.get("status") == "open"][:3]
     if open_b:
         parts.append("OPEN BOUNTIES: " + "; ".join(open_b))
+    try:  # rev 30: the Wanted Board — what the active builds still need
+        import town_guilds as _tgl  # lazy: town_guilds imports tf at module level
+        _wb = _tgl.wanted_board()
+        if _wb:
+            _lines = []
+            for _b in _wb[:2]:
+                _tops = sorted(_b["wanted"].items(), key=lambda kv: -kv[1])[:2]
+                if _tops:
+                    _lines.append(f"{_b['name']}: "
+                                  + ", ".join(f"{m} x{n}" for m, n in _tops))
+            if _lines:
+                parts.append("WANTED (deliver from the treasury): " + " | ".join(_lines))
+    except Exception:
+        pass
     decrees = [d["text"] for d in _load_decrees()[-2:]]
     if decrees:
         parts.append("MAYOR DECREES: " + "; ".join(decrees))
@@ -1023,21 +1038,31 @@ async def get_treasury() -> dict[str, Any]:
     return {**data, "shortages": _shortages(data), "ledger": list(reversed(data["ledger"][-30:]))}
 
 
+def treasury_tx(item: str, delta: int, actor: str = "Town", note: str = "") -> dict[str, Any]:
+    """rev 30: ONE locked read-modify-write of the ledger — shared by
+    POST /api/treasury and the Wanted Board's deliveries (the rev 26
+    cross-lock lesson: one lock per file, whoever writes). The stock clamp
+    (max 0) means a check-then-act race can only round a delivery down."""
+    item = re.sub(r"[^a-zA-Z0-9_]", "_", item.strip().lower()).strip("_")
+    if not item:
+        raise HTTPException(status_code=400, detail="Invalid item name")
+    with _TREASURY_LOCK:
+        data = _load_treasury()
+        new_qty = max(0, int(data["stock"].get(item, 0)) + delta)
+        data["stock"][item] = new_qty
+        data["ledger"].append({
+            "at": _now_iso(), "actor": _clean_text(actor, 32), "item": item,
+            "delta": delta, "total": new_qty, "note": _clean_text(note, 120),
+        })
+        data["ledger"] = data["ledger"][-200:]
+        _write_json(TREASURY_FILE, data)
+        return data
+
+
 @router.post("/api/treasury")
 @_serialised
 async def post_treasury_tx(tx: TreasuryTx) -> dict[str, Any]:
-    item = re.sub(r"[^a-zA-Z0-9_]", "_", tx.item.strip().lower()).strip("_")
-    if not item:
-        raise HTTPException(status_code=400, detail="Invalid item name")
-    data = _load_treasury()
-    new_qty = max(0, int(data["stock"].get(item, 0)) + tx.delta)
-    data["stock"][item] = new_qty
-    data["ledger"].append({
-        "at": _now_iso(), "actor": _clean_text(tx.actor, 32), "item": item,
-        "delta": tx.delta, "total": new_qty, "note": _clean_text(tx.note, 120),
-    })
-    data["ledger"] = data["ledger"][-200:]
-    _write_json(TREASURY_FILE, data)
+    data = await asyncio.to_thread(treasury_tx, tx.item, tx.delta, tx.actor, tx.note)
     return {**data, "shortages": _shortages(data), "ledger": list(reversed(data["ledger"][-30:]))}
 
 
