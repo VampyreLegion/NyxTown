@@ -21,9 +21,10 @@ jobs:
         with:
           node-version: '20'
 
-      # The GUI is FastAPI + httpx; the tests call modules directly (no server).
+      # The GUI is FastAPI + httpx (gui/requirements.txt keeps CI matched to
+      # production); the tests call modules directly (no server).
       - name: Install deps
-        run: pip install fastapi httpx pytest
+        run: pip install -r gui/requirements.txt pytest
 
       - name: py_compile -W error
         run: python -W error -m py_compile gui/*.py tests/*.py

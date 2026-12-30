@@ -246,17 +246,19 @@ def set_surveyor(enabled: bool) -> None:
 _BASALT_CACHE: dict[str, Any] = {"at": 0.0, "model": None}
 
 
-async def resolve_basalt_model() -> str:
+async def resolve_basalt_model(force: bool = False) -> str:
     def _fetch() -> str | None:
         try:
             import urllib.request
-            with urllib.request.urlopen(BASALT_URL + "/models", timeout=3) as resp:
+            with urllib.request.urlopen(BASALT_URL.rstrip("/") + "/models", timeout=3) as resp:
                 data = json.loads(resp.read())
             return str(data["data"][0]["id"])
         except Exception:
             return None
     now = time.time()
-    if _BASALT_CACHE["model"] and now - _BASALT_CACHE["at"] < 600:
+    # rev 27b: force bypasses the cache — a spawn right after a Pack Control
+    # switch must not pin the previous pack name.
+    if not force and _BASALT_CACHE["model"] and now - _BASALT_CACHE["at"] < 600:
         return str(_BASALT_CACHE["model"])
     model = await asyncio.to_thread(_fetch)
     if model:
@@ -267,8 +269,10 @@ async def resolve_basalt_model() -> str:
 
 async def pin_surveyor_model() -> str:
     """rev 27: write the live pack into her profile before she spawns — no
-    manual re-pinning when the pack changes (the skill's old ritual)."""
-    model = await resolve_basalt_model()
+    manual re-pinning when the pack changes (the skill's old ritual).
+    rev 27b: force=True (the 10-minute cache must not pin a pack Pack Control
+    switched away from mid-window) + atomic write like every other profile."""
+    model = await resolve_basalt_model(force=True)
     try:
         p = PROFILES_DIR / "nyx.json"
         d = json.loads(p.read_text(encoding="utf-8"))
@@ -276,7 +280,7 @@ async def pin_surveyor_model() -> str:
         if m.get("model") != model or m.get("url") != BASALT_URL:
             m["model"] = model
             m["url"] = BASALT_URL
-            p.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+            atomic_write_text(p, json.dumps(d, indent=2) + "\n")
     except Exception:
         pass
     return model

@@ -416,12 +416,22 @@ def report_blueprint(bid: str, r: ReportIn) -> dict[str, Any]:
         bp = next((x for x in bps if x["id"] == bid), None)
         if bp is None:
             raise HTTPException(404, "no such blueprint")
-        if bp.get("status") == "done":
+        if bp.get("status") in ("done", "cancelled"):
+            # rev 27b: a cancelled blueprint is history — a late report must
+            # not overwrite its records or ring honours for it.
             return {"blueprint": bid, "progress": bp.get("progress", 0),
-                    "status": "done", "left": 0, "note": "already complete"}
+                    "status": bp.get("status"), "left": 0,
+                    "note": f"already {bp.get('status')}"}
         required = {str(k): int(v) for k, v in (bp.get("blocks") or {}).items()}
         total_req = sum(required.values())
-        remaining = {str(k): max(0, int(v)) for k, v in r.remaining.items()}
+        # rev 27b: a NON-EMPTY report that omits a material counts it as NOT
+        # placed (remaining = required) — only the {} shorthand means "all
+        # clear". Normalised to the required keys, so last_report is complete.
+        if r.remaining:
+            remaining = {m: max(0, int(r.remaining.get(m, required[m])))
+                         for m in required}
+        else:
+            remaining = {m: 0 for m in required}
         placed_total = sum(max(0, required.get(m, 0) - remaining.get(m, 0))
                            for m in required)
         progress = round(100 * placed_total / total_req) if total_req else 0

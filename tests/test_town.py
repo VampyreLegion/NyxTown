@@ -297,6 +297,34 @@ def test_blueprint_report_closes_the_loop(monkeypatch, tmp_path):
     assert res4["status"] == "done" and len(honours) == 1
 
 
+# ── rev 27b: report guards — cancelled is history, partial counts unbuilt ────
+def test_blueprint_report_cancelled_and_partial(monkeypatch, tmp_path):
+    import town_guilds as tgl
+    monkeypatch.setattr(tgl, "BLUEPRINTS_FILE", tmp_path / "blueprints.json")
+    honours: list = []
+    monkeypatch.setattr(tgl, "_honour",
+                        lambda text, subtitle="", **kw: honours.append(text))
+    monkeypatch.setattr(tgl, "_chronicle",
+                        lambda title, body, **kw: None)
+    tgl.load_blueprints()
+
+    # cancelled is history: a late report changes nothing
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="cancelled"))
+    res = tgl.report_blueprint("town-center",
+                               tgl.ReportIn(reporter="Mira", remaining={}))
+    assert res["status"] == "cancelled"
+    assert res["note"].startswith("already cancelled")
+    assert honours == []
+    assert tgl.load_blueprints()[0].get("last_report") is None  # no overwrite
+
+    # a partial report that omits materials counts them as NOT placed
+    tgl.set_blueprint_status("town-center", tgl.StatusIn(status="active"))
+    res2 = tgl.report_blueprint("town-center",
+                                tgl.ReportIn(remaining={"oak_planks": 80}))
+    # 80 of 360 placed; the four omitted materials default to full remaining
+    assert res2["progress"] == 22 and res2["left"] == 280
+
+
 # ── rev 26: the Surveyor — profile, toggle, inclusion logic ──────────────────
 def test_surveyor_profile_toggle_and_apply(tmp_path, monkeypatch):
     import app as appmod
