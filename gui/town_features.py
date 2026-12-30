@@ -684,6 +684,7 @@ def take_snapshot() -> dict[str, Any]:
     finally:
         if flushed:
             rcon_command("save-on")
+        tmp.unlink(missing_ok=True)  # rev 23c: a failed tar leaves no .part behind
     return {"saved": out.name, "bytes": out.stat().st_size,
             "flushed": flushed, "pruned": _prune_saves()}
 

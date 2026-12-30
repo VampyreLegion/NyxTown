@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nyx Minecraft Town — Persona & Model Control</title>
+  <style>
+    :root {
+      --bg: #0c0f14;
+      --panel: #141922;
+      --panel-2: #1b2230;
+      --border: #283244;
+      --text: #e6edf7;
+      --muted: #93a2b8;
+      --accent: #4da3ff;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .status-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .pill {
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .pill.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); }
+    .pill.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #1d4ed8; border-color: #3b82f6; font-weight: 600; }
+    button.danger { border-color: rgba(248, 113, 113, 0.5); color: var(--danger); }
+    main {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 16px;
+      padding: 16px 20px;
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+    @media (max-width: 920px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .roster-grid { display: flex; flex-direction: column; gap: 10px; }
+    .char-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      background: var(--panel-2);
+      cursor: pointer;
+    }
+    .char-item.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .char-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .char-name { font-weight: 700; font-size: 15px; }
+    .char-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .model-tag {
+      display: inline-block;
+      margin-top: 8px;
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #0f172a;
+      color: #93c5fd;
+      border: 1px solid #1e3a8a;
+      word-break: break-all;
+    }
+    .field { margin-bottom: 12px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    input, select, textarea {
+      width: 100%;
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-size: 13px;
+    }
+    textarea { min-height: 150px; resize: vertical; line-height: 1.45; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .presets button { font-size: 11px; padding: 5px 8px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .logs-wrap { grid-column: 1 / -1; }
+    .span-all { grid-column: 1 / -1; }
+    pre {
+      margin: 0;
+      background: #090c10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      height: 220px;
+      overflow: auto;
+      font-size: 12px;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+    .toast { font-size: 12px; color: var(--ok); margin-left: 8px; }
+    .watch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
+    .watch-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: rgba(148, 163, 184, 0.04); }
+    .watch-card h4 { margin: 0 0 2px 0; font-size: 14px; display: flex; gap: 6px; align-items: center; }
+    .watch-meta { font-size: 11px; color: #94a3b8; margin-bottom: 6px; }
+    .watch-goal { font-size: 11px; font-style: italic; color: #a5b4fc; margin-bottom: 6px; max-height: 48px; overflow: hidden; }
+    .feed-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; margin: 6px 0 3px 0; }
+    .feed { max-height: 170px; overflow-y: auto; font-size: 11px; line-height: 1.45; }
+    .feed .t { margin-bottom: 6px; color: #cbd5e1; }
+    .feed .t .who { color: #7dd3fc; }
+    .feed .t.sys { color: #64748b; font-style: italic; }
+    .feed .t.say { color: #86efac; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .chip { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; color: #cbd5e1; }
+    .gossip-feed { max-height: 170px; overflow-y: auto; font-size: 11px; line-height: 1.45; }
+    .gossip-feed .g { margin-bottom: 7px; padding-bottom: 7px; border-bottom: 1px dashed var(--border); color: #cbd5e1; }
+    .gossip-feed .g .from { color: var(--warn); font-weight: 600; }
+    .gossip-feed .g .to { color: #7dd3fc; }
+    details.bio { margin-top: 8px; font-size: 11px; }
+    details.bio summary { cursor: pointer; color: #94a3b8; }
+    .news-headlines { max-height: 150px; overflow-y: auto; font-size: 12px; line-height: 1.5; }
+    .news-headlines .h { margin-bottom: 5px; color: #cbd5e1; }
+    .news-headlines .h a { color: #7dd3fc; text-decoration: none; }
+    .news-headlines .h .src { color: #64748b; font-size: 10px; }
+    .news-seeds { max-height: 110px; overflow-y: auto; font-size: 12px; line-height: 1.5; }
+    .news-seeds .s { margin-bottom: 5px; color: #e9d5ff; }
+    .news-seeds .s .by { color: #64748b; font-size: 10px; }
+    .news-seed-box { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+    .news-seed-box textarea { width: 100%; box-sizing: border-box; background: rgba(148,163,184,0.06); border: 1px solid var(--border); border-radius: 6px; color: #e2e8f0; padding: 6px 8px; font-size: 12px; resize: vertical; }
+    .news-btns { display: flex; gap: 6px; align-items: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>Nyx Minecraft Town</strong>
+      <span class="pill" id="botStatus">Bots: stopped</span>
+    </div>
+    <div class="status-row">
+      <span class="pill" id="ollamaStatus">Ollama: checking...</span>
+      <span class="pill" id="slotsStatus">Slots: 0 / 3</span>
+      <span class="pill" id="townModeStatus">Town mode: off</span>
+      <span class="pill" id="watchdogStatus">Watchdog: —</span>
+      <span id="watchdogEvents" style="display:inline-flex;gap:4px;flex-wrap:wrap;margin-left:6px;"></span>
+      <button onclick="toggleTownMode()">Town Mode</button>
+      <button class="primary" onclick="restartBots()">Restart Bots</button>
+      <button onclick="stopBots()">Stop Bots</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card span-all">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:15px;">🏘 Town Watch — what they think, say &amp; how they relate</h3>
+        <span class="pill" id="watchStatus">loading…</span>
+      </div>
+      <div class="watch-grid" id="watchGrid"></div>
+      <div class="feed-label" style="margin-top:14px;">relationships — town gossip (messageBot)</div>
+      <div class="chips" id="pairChips"></div>
+      <div class="gossip-feed" id="gossipFeed"></div>
+    </section>
+
+    <section class="card span-all">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:15px;">🗺 Town Map — the whole village from above, every villager marked</h3>
+        <span class="pill" id="mapStatus">Dynmap</span>
+      </div>
+      <div class="feed-label">overhead view — the player markers are Elena, Mira, Rowan, Julian &amp; Corvus (and you)</div>
+      <iframe id="townMapFrame" title="Nyx Town overhead map" loading="lazy"
+              style="width:100%; height:520px; border:1px solid rgba(255,255,255,.12); border-radius:10px; background:#0b0f14;"></iframe>
+      <div class="news-btns" style="margin-top:8px;">
+        <button onclick="openMap()">🗺 Open full map ↗</button>
+        <button onclick="reloadMap()">🔄 Reload map</button>
+      </div>
+    </section>
+
+    <section class="card span-all">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:15px;">📰 The Nyx Gazette — the town paper that seeds ideas</h3>
+        <span class="pill" id="newsStatus">loading…</span>
+      </div>
+      <div class="feed-label">world headlines (today's internet news)</div>
+      <div class="news-headlines" id="newsHeadlines"></div>
+      <div class="feed-label" style="margin-top:10px;">seeded stories — Legion's section</div>
+      <div class="news-seeds" id="newsSeeds"></div>
+      <div class="news-seed-box">
+        <textarea id="seedStory" rows="2" placeholder="Seed a story or an idea for the town…"></textarea>
+        <div class="news-btns">
+          <button onclick="seedStory()">✒️ Seed story</button>
+          <button onclick="refreshNews()">🔄 Refresh headlines</button>
+          <button class="primary" onclick="publishNews()">📣 Publish to town</button>
+          <button id="gazetteListenBtn" onclick="speakGazette()">📻 Listen</button>
+          <div id="gazetteIssues" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+        <span class="toast" id="newsToast"></span>
+      </div>
+    </section>
+
+    <section class="card span-all">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:15px;">📜 Council Minutes — agendas, decisions &amp; action items</h3>
+        <span class="pill" id="councilStatus">…</span>
+      </div>
+      <div class="feed-label">the alderman's announcements — agenda &amp; proposals</div>
+      <div class="gossip-feed" id="councilAnnouncements"></div>
+      <div class="feed-label" style="margin-top:10px;">the town's replies — decisions</div>
+      <div class="gossip-feed" id="councilReplies"></div>
+      <div class="feed-label" style="margin-top:10px;">action items — council assignments</div>
+      <div class="gossip-feed" id="councilAssignments"></div>
+      <div class="feed-label" style="margin-top:10px;">standing orders — each villager's current goal</div>
+      <div class="gossip-feed" id="councilStanding"></div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:15px;">Characters</h3>
+        <button onclick="newCharacter()">+ New</button>
+      </div>
+      <div class="roster-grid" id="roster"></div>
+    </section>
+
+    <section class="card">
+      <h3 style="margin:0 0 12px 0; font-size:15px;">Persona &amp; Model Editor</h3>
+      <div class="row-2">
+        <div class="field">
+          <label for="nameInput">Character Name (exact Minecraft username)</label>
+          <input id="nameInput" placeholder="Elena" />
+        </div>
+        <div class="field">
+          <label for="genderSelect">Gender</label>
+          <select id="genderSelect">
+            <option value="Female">Female</option>
+            <option value="Male">Male</option>
+            <option value="Non-binary">Non-binary</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row-2">
+        <div class="field">
+          <label for="roleInput">Role</label>
+          <input id="roleInput" placeholder="Master Builder" />
+        </div>
+        <div class="field">
+          <label for="activeSelect">Active in Town</label>
+          <select id="activeSelect">
+            <option value="true">Yes (include in restart)</option>
+            <option value="false">No (bench character)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="row-2">
+        <div class="field">
+          <label for="llmSelect">Ollama LLM Model</label>
+          <select id="llmSelect"></select>
+        </div>
+        <div class="field">
+          <label for="embedSelect">Embedding Model</label>
+          <select id="embedSelect"></select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="promptInput">Persona / System Prompt (<code>conversing</code>)</label>
+        <div class="presets">
+          <button type="button" onclick="applyPreset('builder')">Builder</button>
+          <button type="button" onclick="applyPreset('farmer')">Farmer</button>
+          <button type="button" onclick="applyPreset('miner')">Miner</button>
+          <button type="button" onclick="applyPreset('scout')">Scout</button>
+          <button type="button" onclick="applyPreset('gossip')">Gossip</button>
+        </div>
+        <textarea id="promptInput"></textarea>
+      </div>
+
+      <div class="actions">
+        <button class="primary" onclick="saveProfile()">Save Profile</button>
+        <button class="danger" onclick="deleteProfile()">Delete</button>
+        <span class="toast" id="toast"></span>
+      </div>
+    </section>
+
+    <section class="card logs-wrap">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <h3 style="margin:0; font-size:15px;">Live Mindcraft Logs</h3>
+        <span class="pill" id="logPath"></span>
+      </div>
+      <pre id="logs"></pre>
+    </section>
+  </main>
+
+  <script>
+    let profiles = [];
+    let models = [];
+    let selectedSlug = null;
+
+    const PRESETS = {
+      builder: "You are a pragmatic, direct master builder in Minecraft. Prioritize sturdy houses, clean layouts, material counts, and keeping everyone on task.",
+      farmer: "You are a warm, observant farmer and herbalist in Minecraft. Keep crops rotating, stock food chests, and check in on neighbors.",
+      miner: "You are a stoic miner and logistics lead in Minecraft. Stockpile stone, wood, and iron efficiently and hate wasted materials.",
+      scout: "You are a charismatic scout and peacemaker in Minecraft. Explore nearby biomes, trade resources, and mediate disputes.",
+      gossip: "You are a sharp-tongued town chronicler in Minecraft. Track alliances, grudges, trades, and shifting moods across the settlement."
+    };
+
+    function setToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      setTimeout(() => { if (el.textContent === msg) el.textContent = ""; }, 3000);
+    }
+
+    function applyPreset(key) {
+      document.getElementById("promptInput").value = PRESETS[key] || "";
+    }
+
+    function populateModelSelects(selectedLlm, selectedEmbed) {
+      const llmSel = document.getElementById("llmSelect");
+      const embSel = document.getElementById("embedSelect");
+      const opts = Array.from(new Set([...models, selectedLlm, selectedEmbed].filter(Boolean)));
+      llmSel.innerHTML = opts.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+      embSel.innerHTML = opts.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+      if (selectedLlm) llmSel.value = selectedLlm;
+      if (selectedEmbed) embSel.value = selectedEmbed;
+    }
+
+    function renderRoster() {
+      const wrap = document.getElementById("roster");
+      wrap.innerHTML = profiles.map(p => `
+        <div class="char-item ${p.slug === selectedSlug ? "selected" : ""}" data-slug="${esc(p.slug)}">
+          <div class="char-top">
+            <span class="char-name">${esc(p.name)}</span>
+            <span class="pill">${esc(p.gender)} · ${p.active ? "Active" : "Benched"}</span>
+          </div>
+          <div class="char-meta">${esc(p.role || "Villager")}</div>
+          <div class="model-tag">${esc(p.llm_model || "(unset)")}</div>
+        </div>
+      `).join("");
+    }
+
+    function selectProfile(slug) {
+      const p = profiles.find(x => x.slug === slug);
+      if (!p) return;
+      selectedSlug = p.slug;
+      document.getElementById("nameInput").value = p.name;
+      document.getElementById("genderSelect").value = p.gender || "Female";
+      document.getElementById("roleInput").value = p.role || "Villager";
+      document.getElementById("activeSelect").value = String(Boolean(p.active));
+      document.getElementById("promptInput").value = p.conversing || "";
+      populateModelSelects(p.llm_model, p.embed_model);
+      renderRoster();
+    }
+
+    function newCharacter() {
+      selectedSlug = null;
+      document.getElementById("nameInput").value = "";
+      document.getElementById("genderSelect").value = "Female";
+      document.getElementById("roleInput").value = "Villager";
+      document.getElementById("activeSelect").value = "true";
+      document.getElementById("promptInput").value = PRESETS.builder;
+      populateModelSelects(models[0] || "", "nomic-embed-text");
+      renderRoster();
+    }
+
+    async function refreshAll() {
+      const [mRes, psRes, pRes, lRes, tRes] = await Promise.all([
+        fetch("/api/ollama/models").then(r => r.json()),
+        fetch("/api/ollama/ps").then(r => r.json()),
+        fetch("/api/profiles").then(r => r.json()),
+        fetch("/api/server/logs?lines=100").then(r => r.json()),
+        fetch("/api/town-mode").then(r => r.json()),
+      ]);
+
+      models = mRes.models || [];
+      const oEl = document.getElementById("ollamaStatus");
+      oEl.textContent = mRes.online ? `Ollama: online (${models.length} models)` : "Ollama: offline";
+      oEl.className = `pill ${mRes.online ? "ok" : "warn"}`;
+
+      const sEl = document.getElementById("slotsStatus");
+      sEl.textContent = `Slots: ${psRes.loaded_count || 0} / ${psRes.max_slots || 3}`;
+
+      const tEl = document.getElementById("townModeStatus");
+      tEl.textContent = tRes.town_mode ? "Town mode: ON (standbys freed)" : "Town mode: off";
+      tEl.className = `pill ${tRes.town_mode ? "ok" : ""}`;
+
+      const bEl = document.getElementById("botStatus");
+      bEl.textContent = lRes.running ? `Bots: running (PID ${lRes.pid})` : "Bots: stopped";
+      bEl.className = `pill ${lRes.running ? "ok" : "warn"}`;
+
+      document.getElementById("logPath").textContent = lRes.log_path || "";
+      const logPre = document.getElementById("logs");
+      logPre.textContent = lRes.lines || "";
+      logPre.scrollTop = logPre.scrollHeight;
+
+      profiles = pRes.profiles || [];
+      if (!selectedSlug && profiles.length) {
+        selectProfile(profiles[0].slug);
+      } else {
+        const cur = profiles.find(x => x.slug === selectedSlug);
+        if (cur) {
+          populateModelSelects(cur.llm_model, cur.embed_model);
+        }
+        renderRoster();
+      }
+    }
+
+    async function saveProfile() {
+      const name = document.getElementById("nameInput").value.trim();
+      if (!name) return setToast("Enter a character name.");
+      const payload = {
+        name,
+        gender: document.getElementById("genderSelect").value,
+        role: document.getElementById("roleInput").value.trim(),
+        llm_model: document.getElementById("llmSelect").value,
+        embed_model: document.getElementById("embedSelect").value,
+        conversing: document.getElementById("promptInput").value,
+        active: document.getElementById("activeSelect").value === "true",
+        old_slug: selectedSlug,
+      };
+      const res = await fetch(`/api/profiles/${encodeURIComponent(name.toLowerCase())}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return setToast("Save failed.");
+      const data = await res.json();
+      selectedSlug = data.slug;
+      setToast("Saved profile.");
+      await refreshAll();
+    }
+
+    async function deleteProfile() {
+      if (!selectedSlug) return;
+      const res = await fetch(`/api/profiles/${encodeURIComponent(selectedSlug)}`, { method: "DELETE" });
+      if (!res.ok) return setToast("Delete failed.");
+      selectedSlug = null;
+      setToast("Deleted profile.");
+      await refreshAll();
+    }
+
+    async function toggleTownMode() {
+      const on = document.getElementById("townModeStatus").textContent.includes("ON");
+      const res = await fetch(`/api/town-mode/${on ? "up" : "down"}`, { method: "POST" });
+      const data = await res.json();
+      setToast(on
+        ? `Services restored: ${(data.started_services || []).join(", ")} + ${(data.started_containers || []).length} containers.`
+        : `Town mode ON — freed ${(data.stopped_services || []).length} services + ${(data.stopped_containers || []).length} containers.`);
+      await refreshAll();
+    }
+
+    async function restartBots() {
+      setToast("Restarting bots...");
+      const res = await fetch("/api/server/restart-bots", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) return setToast(data.detail || "Restart failed.");
+      setToast(`Bots started (PID ${data.pid}).`);
+      await refreshAll();
+    }
+
+    async function stopBots() {
+      setToast("Parking the town...");
+      const res = await fetch("/api/server/stop-bots", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) return setToast(data.detail || "Stop failed.");
+      setToast("Bots stopped — the world stays walkable.");
+      await refreshAll();
+    }
+
+    async function speakGazette() {
+      const btn = document.getElementById("gazetteListenBtn");
+      if (btn) btn.disabled = true;
+      setToast("Reading the paper aloud...");
+      try {
+        const res = await fetch("/api/news/speak", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) { setToast(data.detail || "Speak failed."); return; }
+        const a = new Audio(data.url);
+        a.play().catch(() => setToast("Recorded: " + data.saved + " (play it from the file)."));
+        setToast("Gazette recorded: " + data.saved);
+      } catch { setToast("Speak failed."); } finally { if (btn) btn.disabled = false; }
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function safeUrl(u) {
+      // rev 14: only http(s) links become anchors; anything else renders as text.
+      const s = String(u ?? "");
+      return /^https?:\/\//i.test(s) ? s : "";
+    }
+
+    async function refreshWatch() {
+      let w;
+      try { w = await fetch("/api/town/watch").then(r => r.json()); } catch { return; }
+      try {  // rev 19: the watchdog tells us who is stalled, straight from memory.json
+        const wd = await fetch("/api/watchdog").then(r => r.json());
+        const el = document.getElementById("watchdogStatus");
+        if (el) {
+          const h = wd.health || {};  // rev 23: players + TPS from RCON
+          el.textContent = `Watchdog: ${String(wd.last_report || "—").slice(0, 44)}` +
+            (h.players != null ? ` · 👥 ${h.players}/${h.max ?? "?"}${h.tps != null ? ` · ⚙ ${h.tps} TPS` : ""}` : "");  // rev 23b: tps 0 must render
+          const evEl = document.getElementById("watchdogEvents");  // rev 23b: the timeline, seen
+          if (evEl) evEl.innerHTML = (wd.events || []).slice(-6).reverse().map(e =>
+            `<span class="chip" style="font-size:10px;">${esc(e.ts)} ${esc(e.kind)}: ${esc(e.detail)}</span>`).join(" ")
+            || '<span class="chip" style="font-size:10px;">no events yet</span>';
+        }
+      } catch {}
+      const grid = document.getElementById("watchGrid");
+      grid.innerHTML = (w.bots || []).map(b => {
+        const thoughts = (b.thoughts || []).map(t =>
+          `<div class="t"><span class="who">${t.role === "assistant" ? "💭" : "⚙️"}</span> ${esc(t.content)}</div>`).join("");
+        const say = (b.saying || []).map(s => `<div class="t say">💬 [${esc(s.time)}] ${esc(s.line)}</div>`).join("");
+        return `
+        <div class="watch-card">
+          <h4>${esc(b.name)} <span class="pill ok" style="font-size:10px;">${esc(b.llm_model)}</span></h4>
+          <div class="watch-meta">${esc(b.role)} · ${esc(b.gender)}</div>
+          <div class="watch-goal">🎯 ${esc(b.goal || "idle — no active goal")}</div>
+          ${b.dream ? `<div class="watch-meta" style="color:#a78bfa;">🌙 last dream: ${esc(b.dream)}</div>` : ""}
+          <div class="feed-label">thinking</div>
+          <div class="feed">${thoughts || '<div class="t sys">quiet…</div>'}</div>
+          <div class="feed-label">saying</div>
+          <div class="feed" style="border-top:none;">${say || '<div class="t sys">not speaking…</div>'}</div>
+          <details class="bio"><summary>bio &amp; long-term memory</summary>
+            <div style="margin-top:4px; color:#cbd5e1;">${esc(b.persona)}</div>
+            <div style="margin-top:6px; color:#94a3b8;">${esc(b.long_memory || "(compaction hasn't run yet — the town is young)")}</div>
+          </details>
+        </div>`;
+      }).join("");
+      const g = w.gossip || [];
+      const pairs = {};
+      g.forEach(x => { const k = x.from + " → " + (x.to === "*" ? "town" : x.to); pairs[k] = (pairs[k] || 0) + 1; });
+      document.getElementById("pairChips").innerHTML =
+        Object.entries(pairs).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="chip">${esc(k)} ×${n}</span>`).join("") || '<span class="chip">no messages yet</span>';
+      document.getElementById("gossipFeed").innerHTML =
+        g.slice().reverse().map(x => `<div class="g"><span class="from">${esc(x.from)}</span> → <span class="to">${x.to === "*" ? "the whole town" : esc(x.to)}</span>: ${esc(x.message)}</div>`).join("") || '<div class="g">silence…</div>';
+      document.getElementById("watchStatus").textContent = (w.bots || []).length + " villagers live";
+    }
+
+    async function loadNews() {
+      let n;
+      try { n = await fetch("/api/news").then(r => r.json()); } catch { return; }
+      document.getElementById("newsHeadlines").innerHTML =
+        (n.headlines || []).map(h => {
+          const u = safeUrl(h.link);
+          const title = esc(h.title);
+          const anchor = u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${title}</a>` : title;
+          return `<div class="h">${anchor} <span class="src">— ${esc(h.source)}</span></div>`;
+        }).join("") || '<div class="t sys">no headlines yet — hit Refresh</div>';
+      document.getElementById("newsSeeds").innerHTML =
+        (n.seeds || []).slice().reverse().map(s => `<div class="s">✒️ ${esc(s.story)} <span class="by">— ${esc(s.by)}, ${esc(s.date)}</span></div>`).join("") || '<div class="t sys">none yet — seed the first story below</div>';
+      document.getElementById("newsStatus").textContent = (n.headlines || []).length + " headlines · " + (n.seeds || []).length + " seeded";
+      try {  // rev 23: recorded issues, replayable any time
+        const iss = await (await fetch("/api/news/issues")).json();
+        const box = document.getElementById("gazetteIssues");
+        if (box) box.innerHTML = (iss.issues || []).map(i =>
+          `<div style="display:flex;align-items:center;gap:8px;"><span style="font-size:11px;color:#94a3b8;min-width:70px;">${esc(i.name.replace(/^gazette-/, "").replace(/\.mp3$/, ""))}</span><audio controls preload="none" src="${esc(i.url)}" style="height:28px;max-width:340px;"></audio></div>`).join("") || '<span style="font-size:11px;color:#64748b;">no recorded issues yet — press 📻 Listen</span>';
+      } catch {}
+    }
+    async function refreshNews() {
+      document.getElementById("newsStatus").textContent = "fetching headlines…";
+      try { await fetch("/api/news/refresh", { method: "POST" }); } catch {}
+      loadNews();
+    }
+    async function seedStory() {
+      const el = document.getElementById("seedStory");
+      const story = el.value.trim();
+      if (!story) return;
+      el.value = "";
+      await fetch("/api/news/seed", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ story, by: "Legion" }) });
+      document.getElementById("newsToast").textContent = "story seeded ✒️";
+      setTimeout(() => { document.getElementById("newsToast").textContent = ""; }, 4000);
+      loadNews();
+    }
+    async function publishNews() {
+      document.getElementById("newsStatus").textContent = "publishing + reseating the town…";
+      try { await fetch("/api/news/publish", { method: "POST" }); } catch {}
+      // rev 22b: publish only BAKES the paper — the running bots must be re-seated
+      // to actually receive it. restart-bots is throne-guarded: a 409 parks the
+      // town under a heavy pack and the toast says so.
+      let deferred = "";
+      try {
+        const rr = await fetch("/api/server/restart-bots", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (!rr.ok) {
+          let detail = String(rr.status);
+          try { const rd = await rr.json(); detail = rd.detail || detail; } catch {}  // rev 23b: a non-JSON body must not crash the toast
+          deferred = "published — re-seat deferred: " + detail;
+        }
+      } catch {}
+      // rev 23b: the deferral toast must NOT be overwritten by the happy path.
+      document.getElementById("newsToast").textContent = deferred || "published — the Gazette is in the village 📣";
+      setTimeout(() => { document.getElementById("newsToast").textContent = ""; }, 6000);
+      refreshAll();
+      setTimeout(loadNews, 3000);
+    }
+
+    async function loadCouncil() {
+      let c;
+      try { c = await fetch("/api/council").then(r => r.json()); } catch { return; }
+      document.getElementById("councilAnnouncements").innerHTML =
+        (c.announcements || []).slice().reverse().map(a => `<div class="g"><span class="from">📜 Corvus</span>: ${esc(a.message)}</div>`).join("") || '<div class="g">the alderman has not yet convened…</div>';
+      document.getElementById("councilReplies").innerHTML =
+        (c.replies || []).slice().reverse().map(r => `<div class="g"><span class="from">${esc(r.from)}</span> → <span class="to">${r.to === "*" ? "the town" : esc(r.to)}</span>: ${esc(r.message)}</div>`).join("") || '<div class="g">silence…</div>';
+      document.getElementById("councilAssignments").innerHTML =
+        (c.assignments || []).slice().reverse().map(a => `<div class="g"><span class="from">⚒ ${esc(a.who)}</span> <span class="to">(said by ${esc(a.said_by)})</span>: ${esc(a.what)}</div>`).join("") || '<div class="g">no assignments yet</div>';
+      document.getElementById("councilStanding").innerHTML =
+        (c.standing_orders || []).map(s => `<div class="g"><span class="from">${esc(s.name)}</span>: ${esc(s.goal || "idle")}</div>`).join("");
+      document.getElementById("councilStatus").textContent = (c.announcements || []).length + " announcements · " + (c.assignments || []).length + " action items";
+    }
+
+    const MAP_BASE = "http://" + location.hostname + ":8123/";
+    function initMap() {
+      const f = document.getElementById("townMapFrame");
+      if (f) f.src = MAP_BASE;
+    }
+    function openMap() { window.open(MAP_BASE, "_blank", "noopener"); }
+    function reloadMap() {
+      const f = document.getElementById("townMapFrame");
+      if (f) f.src = MAP_BASE + "?r=" + Date.now();
+    }
+
+    // rev 14: delegated roster clicks — char-item nodes are re-created on every
+    // renderRoster(), so one listener on the parent survives the innerHTML swap.
+    document.getElementById("roster").addEventListener("click", e => {
+      const item = e.target.closest(".char-item");
+      if (item && item.dataset.slug) selectProfile(item.dataset.slug);
+    });
+
+    refreshAll();
+    refreshWatch();
+    loadNews();
+    loadCouncil();
+    initMap();
+    setInterval(refreshAll, 4000);
+    setInterval(refreshWatch, 8000);
+    setInterval(loadCouncil, 15000);
+  </script>
+  <script src="/static/features.js"></script>
+</body>
+</html>

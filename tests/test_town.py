@@ -6,6 +6,8 @@ These tests import gui/app.py and gui/town_features.py directly (no server).
 import json
 import re
 import sys
+
+import pytest
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -109,15 +111,49 @@ def test_dream_block_strips_and_bounds():
     assert len(b) < 1000
 
 
-def test_dream_publish_backslash_diary():
-    """A diary containing C:\\1 crashed re.sub via group references — the
-    lambda replacement keeps backslashes literal."""
+def test_dream_inject_backslash_diary():
+    """rev 23c: the SHIPPED inject path — a diary containing C:\\1 must not
+    break re.sub's group references, and a second night replaces the first."""
     import app as appmod
-    block = appmod._dream_block("d", "path C:\\1 and \\g<0> stay literal")
-    conv = "persona\n\n" + block
-    again = re.sub(r"<<<DREAM [^>]*>>>.*?END DREAM>>>", lambda _m: block, conv, flags=re.S)
-    assert again.count("END DREAM>>>") == 1
-    assert "C:\\1" in again
+    conv = appmod._inject_dream("persona", "d1", "path C:\\1 and \\g<0> stay literal")
+    assert "C:\\1" in conv and conv.count("END DREAM>>>") == 1
+    conv2 = appmod._inject_dream(conv, "d2", "second night, no tricks")
+    assert conv2.count("END DREAM>>>") == 1
+    assert "second night" in conv2 and "C:\\1" not in conv2
+
+
+def test_save_archive_audit(tmp_path):
+    """rev 23c: the archive must be ALL world/ — a stray ops.json at the root,
+    a world/../evil path, or a non-file/dir entry is refused."""
+    import tarfile
+    from fastapi import HTTPException
+    import app as appmod
+    import io
+
+    def make(name, entries):
+        """entries: (arcname, bytes|None) — TarInfo keeps arcnames verbatim,
+        so 'world/../evil.txt' is stored exactly as written (tarfile.add would
+        stat-join it and choke)."""
+        path = tmp_path / name
+        with tarfile.open(path, "w:gz") as t:
+            for arc, data in entries:
+                ti = tarfile.TarInfo(arc)
+                if data is None:
+                    ti.type = tarfile.DIRTYPE
+                    t.addfile(ti)
+                else:
+                    ti.size = len(data)
+                    t.addfile(ti, io.BytesIO(data))
+        return path
+
+    appmod._validate_save_archive(
+        make("good.tar.gz", [("world", None), ("world/level.dat", b"L")]))
+    with pytest.raises(HTTPException):  # stray file at the root
+        appmod._validate_save_archive(
+            make("bad_root.tar.gz", [("world", None), ("ops.json", b"{}")]))
+    with pytest.raises(HTTPException):  # .. anywhere in the path
+        appmod._validate_save_archive(
+            make("bad_dot.tar.gz", [("world", None), ("world/../evil.txt", b"x")]))
 
 
 # ── rev 22: constitution summary ─────────────────────────────────────────────
