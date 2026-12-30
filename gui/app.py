@@ -245,8 +245,9 @@ def surveyor_apply(slugs: list[str], enabled: bool) -> list[str]:
     """rev 26: pure inclusion logic — woken, the Surveyor joins the re-seat;
     resting, she is removed even if settings.js still lists her."""
     if enabled:
-        if "nyx" not in slugs:
-            slugs = slugs + ["nyx"]
+        # rev 26b: spawn order LAST even if settings already listed her
+        # (her profile sorts alphabetically mid-pack otherwise).
+        slugs = [s for s in slugs if s != "nyx"] + ["nyx"]
     elif "nyx" in slugs:
         slugs = [s for s in slugs if s != "nyx"]
     return slugs
@@ -941,7 +942,9 @@ async def get_surveyor() -> dict[str, Any]:
     pid = await asyncio.to_thread(bot_manager.pid)
     return {
         "enabled": surveyor_enabled(),
-        "spawned": (BOTS_DIR / "Nyx").exists(),
+        # rev 26b: the spawn set (settings.js), not Mindcraft's persistent
+        # memory folder — that survives parking and read as "walking" forever.
+        "spawned": "nyx" in read_settings_profiles(),
         "bots_running": pid is not None,
         "model": BASALT_MODEL,
         "url": BASALT_URL,
@@ -952,10 +955,14 @@ async def get_surveyor() -> dict[str, Any]:
 
 @app.post("/api/surveyor/toggle")
 async def toggle_surveyor(payload: SurveyorIn) -> dict[str, Any]:
+    # rev 26b: guard FIRST — a 409 on the throne pack must not leave the
+    # state flipped and the chronicle claiming a wake that never happened.
+    pid = await asyncio.to_thread(bot_manager.pid)
+    if payload.enabled and pid is not None:
+        await _guard_throne()
     set_surveyor(payload.enabled)
     result = None
-    pid = await asyncio.to_thread(bot_manager.pid)
-    if pid is not None:  # she arrives / steps out at once — throne-guarded
+    if pid is not None:  # she arrives / steps out at once (re-guards, no-op)
         result = await restart_bots()
     return {"enabled": payload.enabled,
             "reseated": result is not None,

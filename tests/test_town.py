@@ -240,7 +240,7 @@ def test_blueprint_status_done_fires_hooks(monkeypatch, tmp_path):
     honours: list = []
     chron: list = []
     monkeypatch.setattr(tgl, "_honour",
-                        lambda text, subtitle="": honours.append(text))
+                        lambda text, subtitle="", **kw: honours.append((text, kw)))
     monkeypatch.setattr(tgl, "_chronicle",
                         lambda title, body, category="milestone", author="Corvus":
                         chron.append(title))
@@ -249,7 +249,10 @@ def test_blueprint_status_done_fires_hooks(monkeypatch, tmp_path):
     res = tgl.set_blueprint_status("town-center",
                                    tgl.StatusIn(status="done", progress=100))
     assert res["status"] == "done" and res["progress"] == 100
-    assert honours and "Town Center" in honours[0]
+    assert honours and "Town Center" in honours[0][0]
+    # rev 26b: honour must NOT write its own chronicle entry — the explicit
+    # _chronicle below is the single entry (matches close_vote).
+    assert honours[0][1].get("chronicle") is False
     assert chron and "Town Center" in chron[0]
     bps = tgl.load_blueprints()
     assert bps[0]["status"] == "done"
@@ -270,6 +273,10 @@ def test_surveyor_profile_toggle_and_apply(tmp_path, monkeypatch):
     assert nyx["model"]["model"] == "qwen4-basalt"  # the live serving pack
     assert "Surveyor" in nyx["conversing"]
     assert "$COMMAND_DOCS" in nyx["conversing"]    # the scaffold survives the persona
+    # rev 26b: the idle-tab rule rev 19 removed from the other five — it
+    # stalls bots silently. The three-lives nudge replaced it.
+    assert "If you have nothing to say" not in nyx["conversing"]
+    assert "three lives" in nyx["conversing"]
 
     # the toggle is the single source
     monkeypatch.setattr(appmod, "SURVEYOR_FILE", tmp_path / "surveyor.json")
@@ -282,4 +289,6 @@ def test_surveyor_profile_toggle_and_apply(tmp_path, monkeypatch):
     # inclusion logic: woken -> joins; resting -> removed even if settings list her
     assert appmod.surveyor_apply(["corvus"], True) == ["corvus", "nyx"]
     assert appmod.surveyor_apply(["corvus", "nyx"], True) == ["corvus", "nyx"]
+    # rev 26b: spawn order LAST even when she is already mid-pack
+    assert appmod.surveyor_apply(["corvus", "nyx", "mira"], True) == ["corvus", "mira", "nyx"]
     assert appmod.surveyor_apply(["corvus", "nyx"], False) == ["corvus"]

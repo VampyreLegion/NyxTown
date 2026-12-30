@@ -28,6 +28,7 @@ import functools
 import json
 import os
 import re
+import threading
 import socket
 import struct
 import subprocess
@@ -159,6 +160,13 @@ def _write_json(path: Path, data: Any) -> None:
 # endpoints that delegate to another guarded endpoint (start_election →
 # create_vote) must NOT also guard, or the lock deadlocks against itself.
 _WRITE_LOCK = asyncio.Lock()
+
+# rev 26b: a FILE-level lock for chronicle writes. _WRITE_LOCK only guards the
+# async endpoints; town_guilds' sync routes run in the thread pool and called
+# _append_chronicle unguarded — two writers on one file, one rare dropped
+# entry. This lock works from any thread and never deadlocks against
+# _WRITE_LOCK (different lock, and no endpoint holds both while waiting).
+_CHRONICLE_LOCK = threading.Lock()
 
 
 def _serialised(fn):
@@ -405,19 +413,20 @@ def _load_chronicle() -> list[dict[str, Any]]:
 
 def _append_chronicle(title: str, body: str, category: str = "milestone", author: str = "Corvus",
                       x: int | None = None, y: int | None = None, z: int | None = None) -> dict[str, Any]:
-    entries = _load_chronicle()
-    item = {
-        "id": uuid.uuid4().hex[:8],
-        "date": date.today().isoformat(),
-        "created_at": _now_iso(),
-        "title": _clean_text(title, 80),
-        "body": _clean_text(body, 1500),
-        "category": _clean_text(category, 24),
-        "author": _clean_text(author, 32),
-        "coords": {"x": x, "y": y, "z": z} if None not in (x, y, z) else None,
-    }
-    entries.append(item)
-    _write_json(CHRONICLE_FILE, entries)
+    with _CHRONICLE_LOCK:
+        entries = _load_chronicle()
+        item = {
+            "id": uuid.uuid4().hex[:8],
+            "date": date.today().isoformat(),
+            "created_at": _now_iso(),
+            "title": _clean_text(title, 80),
+            "body": _clean_text(body, 1500),
+            "category": _clean_text(category, 24),
+            "author": _clean_text(author, 32),
+            "coords": {"x": x, "y": y, "z": z} if None not in (x, y, z) else None,
+        }
+        entries.append(item)
+        _write_json(CHRONICLE_FILE, entries)
     return item
 
 

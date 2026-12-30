@@ -421,6 +421,7 @@
         ? (sRes.spawned ? "Surveyor: walking the square" : "Surveyor: woken (reseats)")
         : "Surveyor: resting";
       svEl.className = `pill ${sRes.enabled ? "ok" : ""}`;
+      svEl.dataset.enabled = sRes.enabled ? "1" : "0";
 
       const bEl = document.getElementById("botStatus");
       bEl.textContent = lRes.running ? `Bots: running (PID ${lRes.pid})` : "Bots: stopped";
@@ -480,7 +481,9 @@
     async function toggleSurveyor() {
       // rev 26: the Surveyor — Nyx in the square. Waking her reseats the town
       // with six minds; resting her removes her from the next re-seat.
-      const on = document.getElementById("surveyorStatus").textContent.includes("walking");
+      // rev 26b: read the data attribute, not the pill text — "woken
+      // (reseats)" must still toggle HER OFF.
+      const on = document.getElementById("surveyorStatus").dataset.enabled === "1";
       const res = await fetch("/api/surveyor/toggle", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

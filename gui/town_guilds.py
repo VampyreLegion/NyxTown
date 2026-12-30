@@ -112,6 +112,19 @@ _PROMPT_JSON = re.compile(r'"prompt":\s*"((?:[^"\\]|\\.)*)"')
 _PROMPT_PY = re.compile(r"prompt:\s*'((?:[^'\\]|\\.)*)'")
 
 
+def _log_tail(path: Path, chars: int = 400_000) -> str:
+    """rev 26b: the last `chars` bytes only — bots.log grows without bound and
+    /api/guilds + every Gazette build must stay fast."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - chars))
+            return f.read()
+    except OSError:
+        return ""
+
+
 def newaction_work(log_path: Path | None = None) -> dict[str, list[str]]:
     """{bot: [newAction prompts]} from bots.log. A bot's block runs from its
     '<Name> full response to system:' header to the next bot's header; both
@@ -120,7 +133,7 @@ def newaction_work(log_path: Path | None = None) -> dict[str, list[str]]:
     work: dict[str, list[str]] = {}
     if not str(path) or not path.is_file():  # unbound/missing/dir-safe
         return work
-    text = path.read_text(errors="replace")
+    text = _log_tail(path)  # rev 26b: tail, not the whole ever-growing file
     hits = list(_RESP_HDR.finditer(text))
     for i, m in enumerate(hits):
         end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
@@ -144,7 +157,8 @@ def detect_members(guild: dict[str, Any],
         if name in guild.get("members", []):
             continue
         blob = " ".join(prompts).lower()
-        if any(d in blob for d in domain):
+        # rev 26b: word boundaries — "wall" must not match "swallow"
+        if any(re.search(r"\b" + re.escape(d) + r"\b", blob) for d in domain):
             out.append(name)
     return out
 
@@ -356,8 +370,12 @@ def set_blueprint_status(bid: str, s: StatusIn) -> dict[str, Any]:
             crew = ", ".join(bp.get("assigned") or []) or bp.get("author", "?")
             if _honour:
                 try:
+                    # rev 26b: chronicle=False — honour's own default would
+                    # write a SECOND entry; the one below is THE entry
+                    # (matches close_vote's pattern).
                     _honour(f"Blueprint complete: {bp['name']}",
-                            f"\u2014 raised by {crew} \u2014")
+                            f"\u2014 raised by {crew} \u2014",
+                            chronicle=False)
                 except Exception:
                     pass
             if _chronicle:

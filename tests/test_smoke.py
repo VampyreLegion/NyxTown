@@ -91,10 +91,10 @@ def test_init_contract():
 
 
 def test_modules_importable_and_wired():
-    """Each split module exposes a router; app.py mounted all three."""
+    """Each split module exposes a router; app.py mounted all four."""
     import app as appmod
     import town_gazette, town_saves, town_watchdog, town_guilds
-    for m in (town_gazette, town_saves, town_watchdog):
+    for m in (town_gazette, town_saves, town_watchdog, town_guilds):
         assert m.router is not None
     routes = _all_paths(appmod)
     assert "/api/watchdog" in routes and "/api/news/publish" in routes
