@@ -44,7 +44,7 @@
 #   qwen4:latest (the workers' actual brain, was a stale robit/… fallback); the model
 #   dropdown keeps pulling choices from `ollama list` (/api/ollama/models) with per-
 #   character assignment. _set_ollama_context now writes the FULL override.conf
-#   (HOST, MAX_LOADED_MODELS=3, NUM_PARALLEL=2, KEEP_ALIVE=-1, FLASH_ATTENTION,
+#   (HOST, MAX_LOADED_MODELS=3, NUM_PARALLEL=2, KEEP_ALIVE=10m, FLASH_ATTENTION,
 #   KV_CACHE_TYPE=q8_0 + the town/normal CONTEXT_LENGTH) so the Town Mode toggle
 #   preserves the tuning instead of clobbering it back to NUM_PARALLEL=1.
 # rev 14 (2026-12-30) — code-review hardening (Legion): atomic writes (tempfile +
@@ -56,6 +56,9 @@
 #   log read + JSON gossip parser (live mindcraft 'params' shape + per-turn attribution);
 #   frontend span-all layout + XSS escaping; elena/julian seed models default to qwen4;
 #   MAX_LOADED_MODELS 4->3; TOWN_FREE_CONTAINERS scoped.
+# rev 17 (2026-12-31) — Legion: town LLM only when playing. KEEP_ALIVE -1 -> 10m:
+#   resident while bots are calling, auto-unloads ~10 min after game ends (frees
+#   qwen4/gemma/nomic from the GB10 unified pool for avatar/music/render work).
 # rev 15 (2026-12-30) — review follow-ups (Legion): Gazette headline dedup by
 #   normalised title (a feed's tracking query strings no longer double-list the
 #   same headline) + RSS raise_for_status before parsing; _proc_is_town_bot matches
@@ -899,7 +902,7 @@ def _set_ollama_context(ctx: int) -> bool:
         'Environment="OLLAMA_HOST=0.0.0.0:11434"\n'
         'Environment="OLLAMA_MAX_LOADED_MODELS=3"\n'
         'Environment="OLLAMA_NUM_PARALLEL=2"\n'
-        'Environment="OLLAMA_KEEP_ALIVE=-1"\n'
+        'Environment="OLLAMA_KEEP_ALIVE=10m"\n'
         f'Environment="OLLAMA_CONTEXT_LENGTH={ctx}"\n'
         'Environment="OLLAMA_FLASH_ATTENTION=1"\n'
         'Environment="OLLAMA_KV_CACHE_TYPE=q8_0"\n'
