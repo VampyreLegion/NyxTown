@@ -1,0 +1,13 @@
+diff --git a/src/mindcraft/mindserver.js b/src/mindcraft/mindserver.js
+index 65af97b..029b6c2 100644
+--- a/src/mindcraft/mindserver.js
++++ b/src/mindcraft/mindserver.js
+@@ -667,7 +667,7 @@ export function createMindServer(host_public = false, port = 8080, options = {})
+     if (host_public) {
+         console.log('Public hosting not supported yet. Using localhost.');
+     }
+-    const host = 'localhost';
++    const host = process.env.MINDSERVER_HOST || 'localhost'; // Nyx: LAN bind via env (Deck sees the bot view)
+     server.listen(port, host, () => {
+         console.log(`MindServer running at http://localhost:${port}`);
+     });
